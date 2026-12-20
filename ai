@@ -13,6 +13,8 @@ root = Path(__file__).resolve().parent
 models = configparser.ConfigParser(interpolation=None)
 models.read(root / 'models.ini')
 parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+parser.add_argument('--project', type=Path, metavar='DIR',
+                    help='Review proposed edits in DIR before applying and log Markdown diffs')
 parser.add_argument('-m', '--model', choices=models.sections(), default='code')
 parser.add_argument('--ask', action='store_true', help='Start in question mode without editing')
 parser.add_argument('--test', metavar='COMMAND', help='Run this trusted command after edits')
@@ -20,6 +22,15 @@ parser.add_argument('-p', '--prompt', help='Send one request and exit')
 parser.add_argument('--read', action='append', default=[], metavar='FILE', help='Add read-only context')
 parser.add_argument('files', nargs='*', help='Files to edit')
 args = parser.parse_args()
+if args.project is not None:
+    project = args.project.expanduser().resolve()
+    if not project.is_dir():
+        parser.error(f'Not a project directory: {project}')
+    os.chdir(project)
+    for name in args.files + args.read:
+        path = Path(name).absolute()
+        if not path.is_file() or not path.resolve().is_relative_to(project):
+            parser.error(f'Expected an existing project file: {name}')
 if args.ask and args.test:
     parser.error('--test requires edit mode')
 if not (root / models[args.model]['model']).is_file():
@@ -33,6 +44,9 @@ env.update(OPENAI_API_BASE='http://127.0.0.1:8080/v1', OPENAI_API_KEY='local',
            NO_PROXY='localhost,127.0.0.1', no_proxy='localhost,127.0.0.1',
            LITELLM_LOCAL_MODEL_COST_MAP='True', LITELLM_TELEMETRY='False',
            TIKTOKEN_CACHE_DIR=str(root/'.cache/tiktoken'), DO_NOT_TRACK='1')
+env.pop('LOCAL_AIDER_PROJECT', None)
+if args.project is not None:
+    env['LOCAL_AIDER_PROJECT'] = str(project)
 model = 'openai/' + args.model
 opts = [str(exe.with_name('python')), '-I', str(root/'local_aider.py'), '--model', model, '--weak-model', model,
         '--openai-api-base', env['OPENAI_API_BASE'],
@@ -44,8 +58,12 @@ opts = [str(exe.with_name('python')), '-I', str(root/'local_aider.py'), '--model
 history = root/'.cache/ai-history'/hashlib.sha256(os.fsencode(Path.cwd())).hexdigest()
 history.mkdir(mode=0o700, parents=True, exist_ok=True)
 opts += ['--chat-history-file', str(history/'chat.md'), '--input-history-file', str(history/'input')]
-if subprocess.run(['git','rev-parse','--is-inside-work-tree'], capture_output=True).returncode:
+git_root = subprocess.run(['git','rev-parse','--show-toplevel'], capture_output=True, text=True)
+if git_root.returncode or (args.project is not None and Path(git_root.stdout.strip()) != project):
     opts.append('--no-git')
+if args.project is not None:
+    opts += ['--no-suggest-shell-commands']
+    print(f'Project: {project} | Review diffs before writing | .ai/CHANGES.md', flush=True)
 if args.test:
     opts += ['--test-cmd', args.test, '--auto-test']
 if args.prompt:

@@ -1,4 +1,5 @@
 """Keep Aider's Python HTTP requests local and ignore project-supplied configuration."""
+import os
 import socket
 import sys
 
@@ -18,4 +19,11 @@ parser_factory = app.get_parser
 app.get_parser = lambda defaults, git_root: parser_factory([], git_root)
 app.load_dotenv_files = lambda *args, **kwargs: []
 app.generate_search_path_list = lambda name, git_root, explicit: [explicit] if explicit else []
+if os.environ.get("LOCAL_AIDER_PROJECT"):
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from project_review import enable
+    enable(Path(os.environ["LOCAL_AIDER_PROJECT"]))
+    if "--no-git" in sys.argv:
+        app.get_git_root = lambda: None
 raise SystemExit(app.main())

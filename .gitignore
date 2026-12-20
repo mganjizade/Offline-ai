@@ -25,3 +25,4 @@ AI-offline.tar*
 .agents/
 .aws/
 dist/
+.ai/
