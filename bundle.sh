@@ -16,7 +16,9 @@ stage=$(mktemp -d "$PWD/.cache/bundle.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 mkdir -p "$stage/.cache/bin"
 cp -L "$(command -v uv)" "$stage/.cache/bin/uv"
-git archive --format=tar HEAD > "$stage/$name"
+mkdir "$stage/source"
+git archive --format=tar HEAD | tar -xf - -C "$stage/source"
+tar --format=gnu -cf "$stage/$name" -C "$stage/source" .
 python3 - "${1:-}" "$stage/$name" <<'PY'
 import hashlib, json, pathlib, subprocess, sys
 rows = json.loads(pathlib.Path('downloads.json').read_text())
