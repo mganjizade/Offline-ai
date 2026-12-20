@@ -100,20 +100,32 @@ class Job : public QProcess {
 protected:
     void setupChildProcess() override { ::setsid(); }
 };
+static QProcessEnvironment engineEnvironment() {
+    auto env = QProcessEnvironment::systemEnvironment();
+    for (QString key : QStringList{"LD_LIBRARY_PATH", "QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH",
+                                   "PYTHONHOME", "PYTHONPATH", "APPDIR", "APPIMAGE", "VIRTUAL_ENV"})
+        env.remove(key);
+    env.insert("PYTHONUTF8", "1");
+    env.insert("PYTHONUNBUFFERED", "1");
+    return env;
+}
 class Window : public QMainWindow {
     QString root = locateEngine(), project, operation, mode = "ask";
     Job job;
     QNetworkAccessManager health;
     QByteArray pending, diagnostics;
     bool answered = false, guarded = false, failed = false, quitting = false;
-    QLabel *header, *status, *memory, *count, *info, *helper;
-    QPushButton *choose, *send, *attach, *ask, *edit, *plan, *settings, *reset;
+    QLabel *header, *status, *memory, *count, *intro, *info, *helper;
+    QPushButton *choose, *send, *attach, *uncheck, *ask, *edit, *plan, *settings, *reset;
     QPlainTextEdit *history;
     QStackedWidget *view;
     QListWidget *files;
+    QLineEdit *filter;
+    QProcess *scanner = nullptr;
+    int totalFiles = 0;
     QComboBox *model, *profile;
     Prompt *input;
-    bool rag = false;
+    bool rag = true;
     QString test;
     int retries = 1;
     QList<QWidget *> controls;
@@ -182,8 +194,17 @@ public:
             info->setText("برای شروع، از «تنظیمات موتور» یک نصب موجود را انتخاب یا موتور را آماده کنید.");
         input->setFocus();
     }
+    ~Window() override {
+        if (scanner) {
+            scanner->disconnect(this);
+            scanner->kill();
+            scanner->waitForFinished(1000);
+        }
+    }
     void check() {
-        if (root.isEmpty() || project.isEmpty())
+        if (scanner)
+            QTimer::singleShot(50, this, [this] { check(); });
+        else if (root.isEmpty() || project.isEmpty() || totalFiles < 0 || !selectedFiles().isEmpty())
             qApp->exit(2);
         else
             run("memory");
@@ -220,24 +241,41 @@ private:
         box->addWidget(choose);
         box->addSpacing(8);
         auto line = new QHBoxLayout;
-        count = label("فایل‌های پیوست", "quiet");
+        count = label("فایل‌های پروژه", "quiet");
         line->addWidget(count);
         line->addStretch();
+        uncheck = button("", "close", "add", "#cfefe9");
+        uncheck->setFixedSize(28, 27);
+        uncheck->setToolTip("لغو انتخاب همهٔ فایل‌ها");
+        connect(uncheck, &QPushButton::clicked, this, [this] {
+            QSignalBlocker block(files);
+            for (int i = 0; i < files->count(); ++i)
+                files->item(i)->setCheckState(Qt::Unchecked);
+            showCount();
+        });
+        line->addWidget(uncheck);
         attach = button("", "add", "add", "#cfefe9");
         attach->setFixedSize(28, 27);
-        attach->setToolTip("افزودن فایل‌های پروژه");
+        attach->setToolTip("انتخاب دستی فایل‌های پروژه");
         connect(attach, &QPushButton::clicked, this, [this] { pickFiles(); });
         line->addWidget(attach);
         box->addLayout(line);
+        filter = new QLineEdit;
+        filter->setClearButtonEnabled(true);
+        filter->setPlaceholderText("جست‌وجوی فایل…");
+        filter->setFixedHeight(31);
+        connect(filter, &QLineEdit::textChanged, this, [this] { filterFiles(); });
+        box->addWidget(filter);
         files = new QListWidget;
         files->setLayoutDirection(Qt::LeftToRight);
         files->setTextElideMode(Qt::ElideMiddle);
         files->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         files->setSpacing(1);
-        files->setToolTip("برای حذف پیوست دوبار کلیک کنید.");
+        files->setToolTip("بدون تیک، فایل‌های مرتبط خودکار انتخاب می‌شوند. برای محدود کردن درخواست، "
+                          "فایل‌های دلخواه را تیک بزنید.");
+        connect(files, &QListWidget::itemChanged, this, [this] { showCount(); });
         connect(files, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *item) {
-            delete files->takeItem(files->row(item));
-            showCount();
+            item->setCheckState(item->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
         });
         box->addWidget(files, 1);
         auto divider = panel("rule");
@@ -269,7 +307,7 @@ private:
         memory = label("", "quiet", true);
         memory->setLayoutDirection(Qt::LeftToRight);
         box->addWidget(memory);
-        controls << choose << attach << files << reset;
+        controls << choose << attach << uncheck << files << filter << reset;
         return side;
     }
     QWidget *toolbar() {
@@ -310,26 +348,36 @@ private:
         layout->addStretch(1);
         layout->addWidget(new Hero, 3);
         layout->addWidget(label("روی چه چیزی کار کنیم؟", "title", true));
-        layout->addWidget(
-            label("یک پروژه انتخاب کن و سؤالت رو بپرس یا تغییر مورد نظرت رو توضیح بده.", "muted", true));
+        intro = label("", "muted", true);
+        layout->addWidget(intro);
         layout->addSpacing(30);
         auto cards = new QHBoxLayout;
         cards->setSpacing(13);
         cards->addWidget(
             new Card("search", "بررسی کد", "پیدا کردن ایرادها", "#0e8d7b", "#dff7f0",
                      [this] {
-                         suggest("ask",
-                                 "کد پیوست را بررسی کن و ایرادهای مهم را با نام فایل و شمارهٔ خط توضیح بده.");
+                         if (!rag && selectedFiles().isEmpty()) {
+                             pickFiles();
+                             if (selectedFiles().isEmpty())
+                                 return;
+                         }
+                         suggest(
+                             "ask",
+                             selectedFiles().isEmpty()
+                                 ? "کد پروژه را بررسی کن و ایرادهای مهم را با نام فایل و شمارهٔ خط توضیح بده."
+                                 : "کد فایل‌های انتخابی را بررسی کن و ایرادهای مهم را با نام فایل و شمارهٔ "
+                                   "خط توضیح بده.");
                      }),
             1);
-        cards->addWidget(new Card("task", "برنامه‌ریزی", "تقسیم کار به چند گام", "#496ac7",
-                                  "#e9efff",
-                                  [this] {
-                                      suggest("plan", "برای پیاده‌سازی این قابلیت، یک برنامهٔ "
-                                                      "مرحله‌ای "
-                                                      "همراه با تست پیشنهاد بده. ");
-                                  }),
-                         1);
+        cards->addWidget(
+            new Card("task", "برنامه‌ریزی", "تقسیم کار به چند گام", "#496ac7", "#e9efff",
+                     [this] {
+                         suggest("plan",
+                                 "برای پیاده‌سازی این قابلیت، یک برنامهٔ "
+                                 "مرحله‌ای "
+                                 "همراه با تست پیشنهاد بده. ");
+                     }),
+            1);
         cards->addWidget(
             new Card("code", "اصلاح کد", "پیشنهاد تغییر و تست", "#a36c19", "#fff2dc",
                      [this] {
@@ -426,7 +474,97 @@ private:
         input->moveCursor(QTextCursor::End);
         input->setFocus();
     }
-    void showCount() { count->setText(QString("فایل‌های پیوست  (%1)").arg(files->count())); }
+    QStringList selectedFiles() const {
+        QStringList selected;
+        for (int i = 0; i < files->count(); ++i)
+            if (files->item(i)->checkState() == Qt::Checked)
+                selected << files->item(i)->text();
+        return selected;
+    }
+    void showCount() {
+        int n = selectedFiles().size();
+        uncheck->setVisible(n > 0);
+        if (project.isEmpty())
+            intro->setText("یک پوشه انتخاب کن و سؤالت رو بپرس.");
+        else if (n)
+            intro->setText(
+                QString("درخواستت رو روی %1 فایل انتخابی بررسی می‌کنم.")
+                    .arg(n));
+        else if (!rag)
+            intro->setText("برای بررسی کد، فایل‌های دلخواه رو از فهرست انتخاب "
+                           "کن.");
+        else if (totalFiles == 0 && !scanner)
+            intro->setText("هنوز فایل متنی پیدا نشده. می‌تونی با + فایل اضافه "
+                           "کنی.");
+        else
+            intro->setText("فایل‌های مرتبط رو خودم می‌خونم. برای محدود کردن بررسی، فایل‌ها رو تیک "
+                           "بزن.");
+        QString modeText = n ? QString("%1 انتخابی").arg(n) : (rag ? "خودکار" : "دستی");
+        count->setText(QString("%1 فایل   ·   %2").arg(qMax(totalFiles, files->count())).arg(modeText));
+        count->setToolTip(totalFiles > 5000 ? "فقط ۵۰۰۰ مسیر اول نمایش داده می‌شود. برای فایل‌های دیگر "
+                                              "از + استفاده کنید."
+                                            : "برای تمرکز روی فایل‌های خاص، آن‌ها را تیک "
+                                              "بزنید.");
+    }
+    void filterFiles() {
+        for (int i = 0; i < files->count(); ++i) {
+            auto item = files->item(i);
+            item->setHidden(!item->text().contains(filter->text().trimmed(), Qt::CaseInsensitive));
+        }
+    }
+    void addFile(QString rel, bool checked) {
+        auto item = new QListWidgetItem(rel, files);
+        item->setToolTip(Qt::convertFromPlainText(rel));
+        item->setCheckState(checked ? Qt::Checked : Qt::Unchecked);
+    }
+    void scanFiles() {
+        if (scanner) {
+            scanner->kill();
+            scanner = nullptr;
+        }
+        if (project.isEmpty() || root.isEmpty())
+            return;
+        totalFiles = -1;
+        count->setText("در حال خواندن فهرست…");
+        intro->setText("در حال خواندن فهرست فایل‌های پروژه…");
+        auto proc = new QProcess(this);
+        scanner = proc;
+        proc->setProcessEnvironment(engineEnvironment());
+        proc->setWorkingDirectory(root);
+        auto done = [this, proc](int code) {
+            proc->deleteLater();
+            if (scanner != proc)
+                return;
+            scanner = nullptr;
+            auto event = QJsonDocument::fromJson(proc->readAllStandardOutput()).object();
+            if (code || event["kind"].toString() != "inventory") {
+                intro->setText("فهرست پروژه در دسترس نیست. مسیر پوشه و نسخهٔ موتور رو بررسی کن.");
+                count->setText("خطا در خواندن فهرست");
+                count->setToolTip(
+                    Qt::convertFromPlainText(QString::fromUtf8(proc->readAllStandardError().right(500))));
+                return;
+            }
+            QSignalBlocker block(files);
+            auto selected = selectedFiles();
+            files->clear();
+            totalFiles = event["count"].toInt();
+            for (auto path : event["files"].toArray()) {
+                QString name = path.toString();
+                addFile(name, selected.removeOne(name));
+            }
+            for (const auto &name : selected)
+                if (QFileInfo(QDir(project).filePath(name)).isFile())
+                    addFile(name, true);
+            filterFiles();
+            showCount();
+        };
+        connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, done);
+        connect(proc, &QProcess::errorOccurred, this, [done](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart)
+                done(-1);
+        });
+        proc->start(root + "/ai", {"--desktop", "--project", project, "--sources"});
+    }
     void newChat() {
         history->clear();
         view->setCurrentIndex(0);
@@ -443,8 +581,11 @@ private:
             choose->setText(shortPath(QFileInfo(project).fileName(), 164));
             choose->setToolTip(project);
         }
+        filter->clear();
         files->clear();
+        totalFiles = 0;
         showCount();
+        scanFiles();
         test.clear();
         newChat();
     }
@@ -457,7 +598,8 @@ private:
             QString prompt = input->toPlainText(), picked = mode;
             setProject(path);
             suggest(picked, prompt);
-        }
+        } else
+            scanFiles();
         return true;
     }
     void pickFiles() {
@@ -471,11 +613,13 @@ private:
                 QMessageBox::warning(this, "پیوست فایل", "فقط فایل عادی داخل پروژه را انتخاب کنید.");
                 continue;
             }
-            if (files->findItems(rel, Qt::MatchExactly).isEmpty()) {
-                auto item = new QListWidgetItem(glyph("file", QColor("#80b4b8")), rel, files);
-                item->setToolTip(rel + "\nبرای حذف پیوست دوبار کلیک کنید.");
-            }
+            auto matches = files->findItems(rel, Qt::MatchExactly | Qt::MatchCaseSensitive);
+            if (matches.isEmpty())
+                addFile(rel, true);
+            else
+                matches.first()->setCheckState(Qt::Checked);
         }
+        filter->clear();
         showCount();
     }
     void options() {
@@ -484,7 +628,7 @@ private:
         dlg.setMinimumWidth(495);
         QFormLayout form(&dlg);
         form.setContentsMargins(23, 22, 23, 22);
-        QCheckBox search("یافتن بخش‌های مرتبط از سورس با هر درخواست");
+        QCheckBox search("خواندن خودکار کدهای مرتبط وقتی فایلی تیک نخورده");
         search.setChecked(rag);
         QLineEdit cmd(test);
         cmd.setLayoutDirection(Qt::LeftToRight);
@@ -496,7 +640,8 @@ private:
         form.addRow(label("ساخت و تست پس از ویرایش", "section"));
         form.addRow(&cmd);
         form.addRow("فرصت‌های اصلاح", &attempts);
-        auto note = label("خالی بگذار تا تست اجرا نشود. دستور فقط در کپی موقت با Bubblewrap اجرا می‌شود. "
+        auto note = label("خالی بگذار تا تست اجرا نشود. دستور فقط در کپی موقت با Bubblewrap اجرا "
+                          "می‌شود. "
                           "در صورت "
                           "شکست نهایی، تغییرات همین درخواست برمی‌گردد.",
                           "muted");
@@ -513,6 +658,7 @@ private:
             test = cmd.text().trimmed();
             retries = attempts.value();
             rag = search.isChecked();
+            showCount();
             info->setText(test.isEmpty() ? "تنظیمات اعمال شد." : ("تست پس از ویرایش   " + test));
         }
     }
@@ -540,6 +686,7 @@ private:
             }
             root = absPath(dir);
             QSettings().setValue("engine", root);
+            scanFiles();
             info->setText(root);
             dlg.accept();
         });
@@ -566,7 +713,8 @@ private:
         layout.addWidget(download);
         connect(download, &QPushButton::clicked, &dlg, [this, &dlg] {
             if (QMessageBox::question(this, "دانلود",
-                                      "دریافت مدل‌ها از اینترنت شروع شود؟ برای فایل‌های موقت ۳۰ "
+                                      "دریافت مدل‌ها از اینترنت شروع شود؟ برای فایل‌های موقت "
+                                      "۳۰ "
                                       "گیگابایت "
                                       "فضا در نظر بگیرید.",
                                       QMessageBox::Yes | QMessageBox::No,
@@ -575,7 +723,8 @@ private:
                 run("download");
             }
         });
-        auto note = label("مدل‌ها و حافظه بیرون از بسته نگهداری می‌شوند. فقط پوشهٔ نصب مورد اعتماد "
+        auto note = label("مدل‌ها و حافظه بیرون از بسته نگهداری می‌شوند. فقط پوشهٔ نصب مورد "
+                          "اعتماد "
                           "خودت "
                           "را انتخاب کن.",
                           "muted");
@@ -711,14 +860,13 @@ private:
                 } else {
                     if (what == "ask")
                         args << "--ask";
-                    if (rag)
-                        args << "--rag";
                     if (what == "edit" && !test.isEmpty())
                         args << "--sandbox" << "--auto-fix" << QString::number(retries) << "--test=" + test;
                     args << "--prompt=" + payload;
-                    for (int i = 0; i < files->count(); ++i)
-                        args << QDir(project).absoluteFilePath(files->item(i)->text());
                 }
+                args << (rag ? "--rag" : "--no-rag");
+                for (const auto &file : selectedFiles())
+                    args << QDir(project).absoluteFilePath(file);
                 title = "شما";
             } else {
                 title = QMap<QString, QString>{{"memory", "حافظهٔ پروژه"},
@@ -746,13 +894,7 @@ private:
             input->clear();
         }
         info->setText(message ? "در حال پردازش روی این رایانه…" : "در حال اجرا…");
-        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-        for (QString key : QStringList{"LD_LIBRARY_PATH", "QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH",
-                                       "PYTHONHOME", "PYTHONPATH", "APPDIR", "APPIMAGE", "VIRTUAL_ENV"})
-            env.remove(key);
-        env.insert("PYTHONUTF8", "1");
-        env.insert("PYTHONUNBUFFERED", "1");
-        job.setProcessEnvironment(env);
+        job.setProcessEnvironment(engineEnvironment());
         job.setWorkingDirectory(admin ? QDir::homePath() : root);
         job.start(executable, args);
     }
@@ -777,6 +919,13 @@ private:
                     }
                     QJsonObject answer{{"token", event["token"]}, {"yes", yes}};
                     job.write(QJsonDocument(answer).toJson(QJsonDocument::Compact) + "\n");
+                } else if (kind == "sources") {
+                    QStringList paths;
+                    for (auto value : event["files"].toArray())
+                        paths << QString::fromUtf8("\u2066") + value.toString() + QString::fromUtf8("\u2069");
+                    append(paths.isEmpty() ? "فایل متنی قابل خواندن پیدا نشد.\n"
+                                           : "منابع ارسالی به مدل   " + paths.join("  ·  ") + "\n",
+                           "#54757c");
                 } else if (kind == "stats") {
                     QString rate = event["rate"].toString().section(' ', 0, 0);
                     info->setText(
@@ -824,6 +973,7 @@ private:
             if (what == "bootstrap" && engineAt(dataPath())) {
                 root = dataPath();
                 QSettings().setValue("engine", root);
+                scanFiles();
                 append("\nموتور آماده است. برای افزودن مدل به تنظیمات موتور برگرد.", "#087e76", true);
             }
             if (!answered)
@@ -831,6 +981,8 @@ private:
             if (!info->text().contains("توکن"))
                 info->setText("انجام شد");
         }
+        if (what == "edit" || what == "rollback")
+            scanFiles();
         if (smoke) {
             qApp->exit(code || !answered ? 1 : 0);
             return;
@@ -890,7 +1042,7 @@ int main(int argc, char **argv) {
     parser.addOption({"project", "Start in this project folder", "DIR"});
     parser.addOption({"screenshot", "Save a preview and exit", "PNG"});
     parser.addOption({"icon", "Save the application icon and exit", "PNG"});
-    parser.addOption({"smoke-test", "Read project memory through the desktop protocol and exit"});
+    parser.addOption({"smoke-test", "Check automatic file discovery and project memory, then exit"});
     parser.process(app);
     if (parser.isSet("icon"))
         return mark(256).save(parser.value("icon")) ? 0 : 1;

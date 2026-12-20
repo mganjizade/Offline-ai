@@ -26,6 +26,10 @@ def emit(kind, text, **fields):
         )
 
 
+def show_sources(locations):
+    emit("sources", "", files=locations)
+
+
 def approved(kind, preview):
     token = secrets.token_hex(16)
     emit("approval", preview, action=kind, token=token)

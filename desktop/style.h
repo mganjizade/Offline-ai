@@ -30,6 +30,8 @@ QFrame#rail QPushButton#add:hover {background:#35616b;}
 QFrame#rail QListWidget {background:transparent;border:0;color:#d7e9eb;outline:none;font-size:12px;}
 QFrame#rail QListWidget::item {border-radius:5px;padding:4px;}
 QFrame#rail QListWidget::item:selected, QFrame#rail QListWidget::item:hover {background:#25444c;color:white;}
+QFrame#rail QListWidget::indicator {width:12px;height:12px;border:1px solid #6b9099;background:#152f37;border-radius:4px;}
+QFrame#rail QListWidget::indicator:checked {background:#51dbc2;border-color:#94e9d8;}
 QFrame#bar {background:white;border-bottom:1px solid #e4ecee;}
 QFrame#composer {background:#fff;border:1px solid #cadde0;border-radius:18px;}
 QFrame#tools, QFrame#card {background:white;border:1px solid #dce7e9;border-radius:14px;}
@@ -47,6 +49,8 @@ QPushButton#mode:checked {background:#d9f5ee;color:#006e65;border:1px solid #9de
 QPushButton#plain {padding:3px 8px;background:transparent;color:#4f6972;border:1px solid transparent;}
 QPushButton#plain:hover {background:#edf5f5;}
 QLineEdit, QPlainTextEdit, QTextBrowser {border:1px solid #d4e4e6;background:white;padding:8px;border-radius:10px;selection-background-color:#157e77;}
+QFrame#rail QLineEdit {color:#eefafa;background:#1c3640;border:1px solid #31515b;border-radius:7px;padding:2px 8px;font-size:12px;}
+QFrame#rail QLineEdit:focus {border-color:#39bca8;}
 QPlainTextEdit#prompt {border:none;background:transparent;font-size:15px;padding:0px;}
 QPlainTextEdit#stream {border:none;background:transparent;padding:0px;font-size:15px;}
 QComboBox {font-size:13px;padding:4px 10px;}

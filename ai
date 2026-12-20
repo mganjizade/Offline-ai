@@ -40,9 +40,10 @@ tools.add_argument('--tasks', action='store_true', help='List saved project task
 tools.add_argument('--plan', metavar='GOAL', help='Propose a plan for approval')
 tools.add_argument('--team', metavar='QUESTION', help='Run independent local reviews')
 tools.add_argument('--search', metavar='QUERY', help='Search project source with line numbers')
+tools.add_argument('--sources', action='store_true', help='List project source files without starting a model')
 tools.add_argument('--checkpoints', action='store_true', help='List recent checkpoints')
 tools.add_argument('--rollback', nargs='?', const='', metavar='ID', help='Preview and restore an edit')
-parser.add_argument('--rag', action='store_true', help='Retrieve relevant code for each model request')
+parser.add_argument('--rag', action=argparse.BooleanOptionalAction, help='Retrieve relevant code for each model request (default in the desktop app)')
 parser.add_argument('--sandbox', action='store_true', help='Isolate /run, !, /test and --test in Bubblewrap')
 memory_flags = parser.add_mutually_exclusive_group()
 memory_flags.add_argument('--memory', action='store_true',
@@ -68,13 +69,16 @@ if args.project is None and args.files and Path(args.files[0]).expanduser().is_d
     args.project = Path(args.files.pop(0))
 if args.auto_fix and (not args.project or not args.test or not args.test.strip() or args.ask):
     parser.error('--auto-fix requires a project and --test COMMAND in edit mode')
-operation = next((name for name in ('tasks','plan','team','search','checkpoints','rollback')
+operation = next((name for name in ('tasks','plan','team','search','sources','checkpoints','rollback')
                   if getattr(args, name) is not None and getattr(args, name) is not False), None)
+desktop_plan = args.desktop and operation == 'plan'
 if (args.memory or args.no_memory or operation or args.rag or args.sandbox) and args.project is None:
     parser.error('Project options require --project DIR')
-if operation and (args.prompt or args.test or args.ask or args.read or args.files or args.memory
-                  or args.rag or args.sandbox):
+if operation and (args.prompt or args.test or args.ask or args.read or args.memory or args.sandbox
+                  or ((args.files or args.rag) and not desktop_plan)):
     parser.error('Run one project operation at a time')
+if args.rag is None:
+    args.rag = args.desktop and (bool(args.prompt) or desktop_plan)
 if args.memory and (args.prompt or args.test or args.ask or args.read or args.files):
     parser.error('--memory only displays the saved summary')
 if args.project is not None:
@@ -88,11 +92,23 @@ if args.project is not None:
             parser.error(f'Expected an existing project file: {name}')
 if args.ask and args.test:
     parser.error('--test requires edit mode')
+if operation == 'sources':
+    from project_search import inventory
+    try:
+        names = inventory(project)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    if args.desktop:
+        desktop_io.emit('inventory', '', files=names[:5000], count=len(names))
+    else:
+        for name in names:
+            print(name)
+    sys.exit(0)
 question = args.prompt or args.plan or args.team or ''
 profile = profile_for(Path.cwd(), question, args.profile)
 if args.model == 'auto':
     installed = [name for name in models.sections() if (root / models[name]['model']).is_file()]
-    coding = not args.ask or args.files or args.read or profile != 'code'
+    coding = not args.ask or args.files or args.read or args.rag or profile != 'code'
     args.model = select_model(installed, question, coding)
 history = root/'.cache/ai-history'/hashlib.sha256(os.fsencode(Path.cwd())).hexdigest()
 if args.memory:
@@ -114,7 +130,11 @@ def project_operation():
     memory = None if args.no_memory else Memory(project, history)
     value = getattr(args, operation)
     try:
-        result = dispatch(work, memory, args.model, operation, value if isinstance(value,str) else '')
+        if desktop_plan:
+            from project_agents import plan
+            result = plan(work, value, args.model, memory, auto_sources=args.rag, files=args.files)
+        else:
+            result = dispatch(work, memory, args.model, operation, value if isinstance(value,str) else '')
         if args.desktop:
             desktop_io.emit('result', result)
         else:
@@ -159,7 +179,7 @@ opts = [str(exe.with_name('python')), '-I', str(root/'local_aider.py'), '--model
         '--openai-api-base', env['OPENAI_API_BASE'],
         '--env-file', '/dev/null', '--no-analytics', '--no-check-update',
         '--no-show-release-notes', '--no-auto-commits', '--no-dirty-commits',
-        '--no-gitignore', '--no-auto-lint', '--no-detect-urls', '--map-tokens', '1024',
+        '--no-gitignore', '--no-auto-lint', '--no-detect-urls', '--map-tokens', '0' if args.desktop else '1024',
         '--edit-format', 'ask' if args.ask else 'diff', '--chat-language', 'Persian',
         '--timeout', '600', '--max-chat-history-tokens', '3500',
         '--read', str(root / 'agents' / ('general.md' if args.ask and profile == 'code' and args.model in ('general', 'nemotron') else 'code.md'))]

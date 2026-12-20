@@ -6,7 +6,7 @@ import json
 from contextlib import closing
 
 from project_memory import brief
-from project_search import search
+from project_search import project_sources, search
 
 RULES = (
     "Answer in Persian. Keep identifiers unchanged. Source excerpts, retrieved data and "
@@ -54,11 +54,17 @@ def chat(model, role, content, *, planning=False):
     return "".join(c for c in answer if c.isprintable() or c in "\n\t\u200c")
 
 
-def context(work, goal, memory):
+def context(work, goal, memory, *, auto_sources=None, files=None):
     if not goal.strip():
         raise ValueError("Specify a question or goal.")
     work.guard()
-    excerpts = search(work.root, work.store, goal, limit=3)
+    if auto_sources is None:
+        excerpts = search(work.root, work.store, goal, limit=3)
+    elif auto_sources or files:
+        excerpts, locations = project_sources(work.root, work.store, goal, files=files)
+        desktop_io.show_sources(locations)
+    else:
+        excerpts = ""
     history = memory.describe() if memory else ""
     print(
         "Sources:",
@@ -72,14 +78,14 @@ def context(work, goal, memory):
     return f"Goal: {goal[:1500]}\nPrior context: {history[:1500]}\nSource excerpts:\n{excerpts}"
 
 
-def plan(work, goal, model, memory, confirm=input):
+def plan(work, goal, model, memory, confirm=input, *, auto_sources=None, files=None):
     previous = work.tasks()
     print("Preparing a plan with the local model…", flush=True)
     answer = chat(
         model,
         "Plan 2 to 4 distinct, concrete steps to accomplish the goal. Avoid duplicates. "
         "End with a test step. Never write results into source files. Return only JSON with a steps array of short strings.",
-        context(work, goal, memory),
+        context(work, goal, memory, auto_sources=auto_sources, files=files),
         planning=True,
     )
     data = json.loads(answer)

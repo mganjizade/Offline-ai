@@ -21,6 +21,7 @@ APP = Path(__file__).resolve().parent
 EXTENSIONS = set(
     """c h cpp hpp cc cxx hxx inl m mm ui qml qrc pro pri ts js jsx tsx css
 html vue py pyx rs go java kt cs swift sh bash zsh sql rb lua pl cmake mk make txt md rst
+php dart scala kts gradle svelte mjs cjs scss sass less cu cuh qmltypes qbs
 toml ini yaml yml json xml proto bb bbappend bbclass inc conf dts dtsi s asm v sv vhd""".split()
 )
 SKIP = {
@@ -36,31 +37,38 @@ SKIP = {
     "vendor",
     "coverage",
 }
+BUILD_FILES = {"Makefile", "Kconfig", "Dockerfile", "Kbuild", "meson.build"}
+SENSITIVE = re.compile(
+    r"(^|[._-])(secrets?|credentials?|private[-_]?key|id_rsa|id_ed25519)([._-]|$)", re.I
+)
 
 
 def sources(root, *, code_only=True):
-    """Only enumerate regular project files. Git ignore rules apply inside a repo."""
+    """Apply Git exclusions even in a plain folder, without initializing it."""
+    args = ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."]
     proc = subprocess.run(
-        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."],
-        cwd=root,
-        capture_output=True,
+        ["git", *args], cwd=root, capture_output=True, env=dict(os.environ, LC_ALL="C")
     )
-    if proc.returncode == 0:
-        names = (Path(os.fsdecode(n)) for n in proc.stdout.split(b"\0") if n)
-    else:
-
-        def walk():
-            for base, dirs, files in os.walk(root):
-                dirs[:] = sorted(
-                    d
-                    for d in dirs
-                    if not d.startswith(".") and d not in SKIP and not d.startswith("cmake-build-")
-                )
-                for name in sorted(files):
-                    yield (Path(base) / name).relative_to(root)
-
-        names = walk()
-    for rel in names:
+    if proc.returncode:
+        if b"not a git repository" not in proc.stderr:
+            raise ValueError("Cannot list project files with Git.")
+        with tempfile.TemporaryDirectory(prefix="ai-index-") as tmp:
+            init = subprocess.run(
+                ["git", "init", "-q", "--bare", "--template=", tmp], capture_output=True
+            )
+            if init.returncode:
+                raise ValueError("Cannot prepare a temporary Git index.")
+            proc = subprocess.run(
+                ["git", "--git-dir", tmp, "--work-tree", str(root), *args],
+                cwd=root,
+                capture_output=True,
+            )
+            if proc.returncode:
+                raise ValueError("Cannot list project files.")
+    for name in proc.stdout.split(b"\0"):
+        if not name:
+            continue
+        rel = Path(os.fsdecode(name))
         if any(s.startswith(".") or s in SKIP or s.startswith("cmake-build-") for s in rel.parts):
             continue
         if (
@@ -69,12 +77,15 @@ def sources(root, *, code_only=True):
             or not str(rel).isprintable()
         ):
             continue
-        if (
-            code_only
-            and rel.suffix.lower()[1:] not in EXTENSIONS
-            and rel.name not in ("Makefile", "Kconfig", "Dockerfile", "Kbuild", "meson.build")
-        ):
-            continue
+        if code_only:
+            if SENSITIVE.search(rel.name) or any(p.startswith("build-") for p in rel.parts[:-1]):
+                continue
+            if (
+                rel.suffix
+                and rel.suffix.lower()[1:] not in EXTENSIONS
+                and rel.name not in BUILD_FILES
+            ):
+                continue
         path = root / rel
         if (
             path.is_relative_to(root)
@@ -85,28 +96,57 @@ def sources(root, *, code_only=True):
             yield path
 
 
-def chunks(root):
-    for path in sources(root):
+def documents(root, files=None):
+    """Read only ordinary, bounded UTF-8 files within the selected directory."""
+    paths = (root / f for f in files) if files else sources(root)
+    for path in paths:
         try:
-            if path.stat().st_size > 1024 * 1024:
+            if (
+                not path.is_relative_to(root)
+                or path.resolve() != path
+                or not path.is_file()
+                or path.stat().st_size > 1024 * 1024
+            ):
                 continue
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
             continue
-        if "\x00" in text or "PRIVATE KEY-----" in text:
+        if "\x00" in text or "PRIVATE KEY-----" in text or not text.strip():
             continue
+        if (
+            not files
+            and not path.suffix
+            and path.name not in BUILD_FILES
+            and not text.startswith("#!")
+        ):
+            continue
+        yield str(path.relative_to(root)), text
+
+
+def inventory(root):
+    return sorted(name for name, _ in documents(root))
+
+
+def chunks(root, *, project=False, files=None, names=None):
+    for name, text in documents(root, files):
+        if names is not None:
+            names.append(name)
         lines = text.splitlines()
         start = 0
         while start < len(lines):
             end = start
             size = 0
-            while end < min(start + 32, len(lines)) and size < 680:
+            while end < min(start + (64 if project else 32), len(lines)) and size < (
+                1500 if project else 680
+            ):
+                if project and end > start and size + len(lines[end]) > 1800:
+                    break
                 size += len(lines[end]) + 1
                 end += 1
-            snippet = "\n".join(lines[start:end])[:900]
+            snippet = "\n".join(lines[start:end])[: 1800 if project else 900]
             if snippet.strip():
-                yield f"{path.relative_to(root)}:{start + 1}-{end}", snippet
-            start = end if end == len(lines) else max(start + 1, end - 3)
+                yield f"{name}:{start + 1}-{end}", snippet
+            start = end if project or end == len(lines) else max(start + 1, end - 3)
 
 
 class LocalSocket(http.client.HTTPConnection):
@@ -203,16 +243,18 @@ def words(text):
     return set(re.findall(r"[^\W_]{2,}", re.sub("([a-z])([A-Z])", r"\1 \2", text).lower()))
 
 
-def search(root, cache, query, limit=4, *, semantic=True):
+def ranked_chunks(items, query, *, project=False):
     if not query.strip():
         raise ValueError("Provide a search query")
     terms = words(query)
+    folded = query.strip().casefold()
     # Give identifiers in mixed-language questions a separate vote.
     identifiers = {term for term in terms if term.isascii() and len(term) >= 3}
     # Bound memory even on a large tree. Preserve source order on ties.
     heap = []
-    for index, (location, snippet) in enumerate(chunks(root)):
-        text = location.split(":")[0] + "\n" + snippet
+    for index, (location, snippet) in enumerate(items):
+        name, lines = location.rsplit(":", 1)
+        text = name + "\n" + snippet
         tokens = words(text)
         score = len(terms & tokens) / max(1, len(terms))
         if identifiers and any(not t.isascii() for t in terms):
@@ -222,22 +264,64 @@ def search(root, cache, query, limit=4, *, semantic=True):
         )
         if identifiers & words(" ".join(definitions)):
             score += 0.35
-        if query.strip().lower() in text.lower():
+        if folded in text.casefold():
             score += 0.5
+        if project:
+            path = Path(name)
+            # A generic code review rarely shares any words with the source.
+            if name.casefold() in folded:
+                score += 5
+            elif path.name.casefold() in folded:
+                score += 4
+            if path.suffix.lower() in {
+                ".txt",
+                ".md",
+                ".rst",
+                ".json",
+                ".xml",
+                ".yaml",
+                ".yml",
+                ".ini",
+                ".ui",
+                ".qrc",
+            }:
+                score -= 0.45
+            elif path.suffix.lower() in {
+                ".cpp",
+                ".c",
+                ".cc",
+                ".py",
+                ".rs",
+                ".go",
+                ".js",
+                ".ts",
+                ".qml",
+                ".java",
+                ".kt",
+            }:
+                score += 0.12
+            if path.stem.lower() in {"main", "mainwindow", "app", "index", "server", "__main__"}:
+                score += 0.12
+            if lines.startswith("1-"):
+                score += 0.03
+            if definitions or re.search(r"\w+::\w+\s*\(|\bmain\s*\(", snippet):
+                score += 0.07
         hit = (score, -index, location, snippet)
         if len(heap) < 3001:
             heapq.heappush(heap, hit)
         elif hit > heap[0]:
             heapq.heapreplace(heap, hit)
-    matches = [(s, loc, text) for s, _, loc, text in sorted(heap, reverse=True)]
-    if not matches:
-        return ""
+    return [(s, loc, text) for s, _, loc, text in sorted(heap, reverse=True)]
+
+
+def rerank(matches, cache, query, *, project=False):
     name, _, size, sha = json.loads((APP / "embedding.json").read_text())
     model = APP / name
-    if not semantic or not model.is_file():
-        if semantic:
+    if not model.is_file():
+        if not project:
             print("Keyword search only. Install E5 with ./install.py --embedding")
-        return render([hit for hit in matches if hit[0] > 0], limit)
+            return [hit for hit in matches if hit[0] > 0]
+        return matches
     if model.stat().st_size != size:
         raise ValueError("Incomplete embedding model. Run ./install.py --embedding")
     if len(matches) > 3000:
@@ -274,11 +358,20 @@ def search(root, cache, query, limit=4, *, semantic=True):
                 emb = array("f", blob)
                 # llama-server returns L2-normalized embeddings.
                 cosine = math.fsum(a * b for a, b in zip(vec, emb, strict=True))
-                ranked.append((cosine + 0.15 * lexical, location, snippet))
-    return render(sorted(ranked, key=lambda x: -x[0]), limit)
+                ranked.append((cosine + (0.4 if project else 0.15) * lexical, location, snippet))
+    return sorted(ranked, key=lambda x: -x[0])
 
 
-def render(hits, limit):
+def search(root, cache, query, limit=4, *, semantic=True):
+    matches = ranked_chunks(chunks(root), query)
+    if semantic and matches:
+        matches = rerank(matches, cache, query)
+    else:
+        matches = [hit for hit in matches if hit[0] > 0]
+    return render(matches, limit)
+
+
+def diversify(hits, limit):
     # Keep one documentation hit and diversify code locations before filling gaps.
     selected, reserve, seen = [], [], set()
     for hit in hits:
@@ -291,5 +384,58 @@ def render(hits, limit):
             selected.append(hit)
         if len(selected) >= limit:
             break
-    text = "\n\n".join(f"--- {loc} ---\n{body}" for _, loc, body in (selected + reserve)[:limit])
+    return (selected + reserve)[:limit]
+
+
+def clean(text):
     return "".join(c if c.isprintable() or c in "\n\t\u200c" else " " for c in text)
+
+
+def render(hits, limit):
+    return clean("\n\n".join(f"--- {loc} ---\n{body}" for _, loc, body in diversify(hits, limit)))
+
+
+def project_sources(root, cache, query, *, files=None, numbered=True, count_tokens=None):
+    """Return bounded, fresh file contents and their exact locations for the desktop."""
+    names = []
+    items = chunks(root, project=True, files=files, names=names)
+    matches = ranked_chunks(items, query, project=True)
+    if not matches:
+        return "", []
+    # Do not require embeddings, or index an entire repository for a general review.
+    broad = re.search(
+        r"بررسی کد|کد (?:پیوست|پروژه) را بررسی|(?:code review|review (?:the |this )?(?:code|project))\b",
+        query,
+        re.I,
+    )
+    if not broad and matches[0][0] < 3 and sum(len(m[2]) for m in matches) > 9000:
+        try:
+            matches = rerank(matches[:96], cache, query, project=True)
+        except (OSError, ValueError, sqlite3.Error, http.client.HTTPException) as exc:
+            print(f"Using keyword ranking: {exc}", file=sys.stderr)
+    listing = []
+    listing_size = 0
+    for name in sorted(names):
+        listing_size += len(name) + 1
+        if listing_size > 1800 or len(listing) >= 100:
+            break
+        listing.append(name)
+    contents = f"Project paths ({len(listing)} of {len(names)}):\n" + "\n".join(listing)
+    if count_tokens and (count_tokens(contents) or 0) > 1100:
+        contents = f"Project files: {len(names)}"
+    locations = []
+    # Keep subsequent parts of explicitly requested files ahead of unrelated files.
+    named = [hit for hit in matches if hit[0] >= 3]
+    rest = [hit for hit in matches if hit[0] < 3]
+    for _, loc, body in diversify(named, 100) + diversify(rest, 100):
+        if numbered:
+            start = int(loc.rsplit(":", 1)[1].split("-")[0])
+            body = "\n".join(f"{n} | {line}" for n, line in enumerate(body.splitlines(), start))
+        block = clean(f"\n\n--- {loc} ---\n{body}")
+        if len(contents) + len(block) > 11500:
+            continue
+        if count_tokens and (count_tokens(contents + block) or 0) > 3600:
+            continue
+        contents += block
+        locations.append(loc)
+    return contents, locations
