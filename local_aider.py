@@ -19,6 +19,8 @@ parser_factory = app.get_parser
 app.get_parser = lambda defaults, git_root: parser_factory([], git_root)
 app.load_dotenv_files = lambda *args, **kwargs: []
 app.generate_search_path_list = lambda name, git_root, explicit: [explicit] if explicit else []
+failures = []
+context_errors = []
 if os.environ.get("LOCAL_AIDER_PROJECT"):
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -39,6 +41,12 @@ if os.environ.get("LOCAL_AIDER_PROJECT"):
     if os.environ.get("LOCAL_AIDER_SANDBOX"):
         import project_sandbox
         project_sandbox.enable(project)
+    import project_context
+    context_errors = project_context.enable()
+    if os.environ.get("LOCAL_AIDER_FIX"):
+        import project_cycle
+        failures = project_cycle.enable(work, int(os.environ["LOCAL_AIDER_FIX"]), memory, record)
     if "--no-git" in sys.argv:
         app.get_git_root = lambda: None
-raise SystemExit(app.main())
+status = app.main()
+raise SystemExit(status or (1 if (failures or context_errors) and "--message" in sys.argv else 0))

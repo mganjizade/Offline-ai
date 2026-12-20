@@ -103,23 +103,71 @@ def _apply(root, changes, work, action, preview, log, plan, stamp, patches):
     for path, (old, _) in changes.items():
         if snapshot(checked(root, path)) != old:
             raise ValueError(f'File changed during review: {path}. Please retry.')
-    history = snapshot(checked(root, log)) or '# گزارش تغییرات\n'
+    if any('.ai' in p.relative_to(root).parts for p in changes):
+        raise ValueError('Project logs cannot be edited directly.')
+    if work and work.cycle:
+        work.cycle.validate(changes)
+    history = snapshot(checked(root, log))
+    last_plan = snapshot(checked(root, plan))
     key = work.checkpoint(changes) if work else ''
     entry = f'\n## {stamp} {action} {key}\n\n'
-    save(checked(root, plan), '# آخرین تغییرات تأییدشده\n'+entry+
-         ''.join(f'- `{p.relative_to(root)}`\n' for p in changes)+'\n```diff\n'+preview+'```\n')
-    applied = set()
-    for path, (_, updated) in changes.items():
-        if snapshot(checked(root, path)) != changes[path][0]:
-            raise ValueError(f'Concurrent modification: {path}')
-        if updated is None:
-            path.unlink()
-        else:
-            save(checked(root, path), updated)
-        applied.add(path)
+    report = '# آخرین تغییرات تأییدشده\n'+entry+''.join(
+        f'- `{p.relative_to(root)}`\n' for p in changes)+'\n```diff\n'+preview+'```\n'
+    for path in changes:
         entry += f'### `{path.relative_to(root)}`\n\n```diff\n{patches[path]}```\n\n'
-        save(checked(root, log), history + entry)
-    return applied
+    batch = dict(changes)
+    batch[plan] = last_plan, report
+    batch[log] = history, (history or '# گزارش تغییرات\n') + entry
+    write_batch(root, batch)
+    if work and work.cycle:
+        work.cycle.accept(changes)
+    return set(changes)
+
+
+def write_batch(root, batch):
+    """Prepare same-filesystem recovery copies before the first replacement."""
+    backups = {}
+    written = []
+    try:
+        for path, (old, _) in batch.items():
+            if snapshot(checked(root, path)) != old:
+                raise ValueError(f'Concurrent modification: {path}')
+            if old is not None:
+                with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as copy:
+                    backups[path] = Path(copy.name), path.stat().st_mode & 0o777
+                    copy.write(old.encode('utf-8'))
+        for path, (old, new) in batch.items():
+            if snapshot(checked(root, path)) != old:
+                raise ValueError(f'Concurrent modification: {path}')
+            written.append(path)
+            if new is None:
+                path.unlink()
+            else:
+                save(path, new)
+    except BaseException as error:
+        conflicts = []
+        for path in reversed(written):
+            try:
+                observed = snapshot(checked(root, path))
+                if observed == batch[path][0]:
+                    continue
+                if observed != batch[path][1]:
+                    raise ValueError('File changed after write')
+                if path in backups:
+                    copy, mode = backups[path]
+                    copy.chmod(mode)
+                    copy.replace(path)
+                else:
+                    path.unlink()
+            except (OSError, ValueError) as exc:
+                conflicts.append(f'{path} ({exc})')
+        if conflicts:
+            raise OSError('Incomplete recovery, check checkpoint and files: ' +
+                          ', '.join(conflicts)) from error
+        raise
+    finally:
+        for copy, _ in backups.values():
+            copy.unlink(missing_ok=True)
 
 
 def enable(root, record=None, work=None):
@@ -137,6 +185,8 @@ def enable(root, record=None, work=None):
             changes = propose(coder, root, coder.get_edits())
             applied = review(root, changes, work=work)
         except (ValueError, OSError) as exc:
+            if work and work.cycle:
+                work.cycle.failed_edit = True
             coder.io.tool_error(str(exc))
             if record:
                 record(set(), 'خطا در ویرایش، وضعیت فایل‌ها را بررسی کن')

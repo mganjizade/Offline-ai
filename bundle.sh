@@ -24,6 +24,9 @@ import hashlib, json, pathlib, subprocess, sys
 rows = json.loads(pathlib.Path('downloads.json').read_text())
 files = rows if sys.argv[1] else rows[:3]
 embedding = json.loads(pathlib.Path('embedding.json').read_text())
+vulkan = json.loads(pathlib.Path('vulkan.json').read_text())
+if pathlib.Path(vulkan[0]).exists():
+    files.append(vulkan)
 if pathlib.Path(embedding[0]).exists():
     files.append(embedding)
 for name, _, size, digest in files:

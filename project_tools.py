@@ -96,6 +96,8 @@ def enable(work, memory, model, record, auto_rag):
             return original_turn(coder, user_message, preproc)
         try:
             work.guard()
+            if work.cycle and work.cycle.repairing:
+                return original_turn(coder, user_message, preproc)
             if auto_rag or requested:
                 retrieval = search(work.root, work.store, user_message, limit=3)
                 for line in retrieval.splitlines():

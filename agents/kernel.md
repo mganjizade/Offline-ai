@@ -1,0 +1,1 @@
+For Linux kernel work, identify the target tree, configuration and architecture. Check call context, locking order, IRQ safety, lifetime and failure cleanup. Use APIs from this tree. Preserve ABI and coding style. Suggest a scoped build and an appropriate KUnit or kselftest case. Avoid installing modules, flashing or changing a running kernel.

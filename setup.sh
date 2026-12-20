@@ -23,6 +23,7 @@ fi
 "$uv" pip install --python .aider-env/bin/python -r aider-requirements.txt
 .aider-env/bin/python -I local_aider.py --version
 if [[ "${1:-}" != --agent-only ]]; then ./install.py; fi
+if [[ "${1:-}" == --offline && -f .cache/vulkan.tar.gz ]]; then ./install.py --vulkan; fi
 mkdir -p "$HOME/.local/bin"
 link="$HOME/.local/bin/ai"
 if [[ ! -e "$link" && ! -L "$link" ]]; then

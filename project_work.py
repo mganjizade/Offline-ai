@@ -19,6 +19,7 @@ class Work:
     def __init__(self, root, history):
         self.root = root
         self.branch = branch(root)
+        self.cycle = None
         self.store = history / hashlib.sha256(self.branch.encode()).hexdigest()
         self.plan = self.store / "tasks.json"
         self.backups = self.store / "checkpoints"

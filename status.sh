@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$(realpath "$0")")"
 python3 - <<'PY'
 import json,pathlib
-for file,url,total,_ in json.load(open("downloads.json")) + [json.load(open("embedding.json"))]:
+for file,url,total,_ in json.load(open("downloads.json")) + [json.load(open("embedding.json")),json.load(open("vulkan.json"))]:
     p=pathlib.Path(file)
     ready=p.exists() and p.stat().st_size==total
     size=total if ready else sum(x.stat().st_size for x in pathlib.Path('.cache').glob(p.name+'.[0-9]*') if x.exists())

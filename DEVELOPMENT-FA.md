@@ -7,7 +7,7 @@
 | setup.sh | نصب محیط اختصاصی با uv، فایل شمارش توکن، الگوی تنظیمات و میان‌بر |
 | install.py و downloads.json | دریافت قطعه‌ای، بررسی SHA-256، استخراج llama.cpp و نصب مدل‌ها |
 | models.ini | نگاشت نام مدل به فایل محلی در سرویس و راه‌انداز ai |
-| up.sh و down.sh | سرویس موقت systemd کاربر با CPU و یک مدل همزمان |
+| up.sh و down.sh | سرویس موقت systemd کاربر با CPU یا Vulkan و یک مدل همزمان |
 | status.sh و check.sh | گزارش حجم و آزمایش پاسخ دو مدل اصلی |
 | ask و agents/ | ارسال سؤال مستقل همراه با پروفایل و متن فایل‌ها |
 | ai و local_aider.py | اجرای Aider با API محلی، تاریخچهٔ جدا برای هر مسیر و کنترل تنظیمات |
@@ -18,6 +18,10 @@
 | project_search.py و embedding.json | رتبه‌بندی معنایی و واژه‌ای کد و کش بردارهای E5 |
 | project_agents.py | برنامه‌ریز، بازبین، طراح تست و جمع‌بندی از طریق سرور محلی |
 | project_sandbox.py | اجرای تست روی کپی موقت با Bubblewrap |
+| project_runtime.py و vulkan.json | انتخاب مدل و پروفایل، عیب‌یابی و مشخصات موتور اختیاری |
+| project_cycle.py | کنترل اصلاح، تکرار محدود تست، وضعیت خروج و بازگردانی همان درخواست |
+| project_context.py | فشرده‌سازی سابقه در حافظه و آمار توکن هر درخواست |
+| test_release.py | شبیه‌سازی خطای نوشتن، تغییر همزمان، شکست تست و بررسی مسیرهای نسخهٔ ۱ |
 | test_project_tools.py | آزمون بدون مدل برای ابزارها و کنترل خطاها |
 | bundle.sh | ساخت بستهٔ انتقال از نسخهٔ کامیت‌شده و وابستگی‌های محلی |
 
@@ -27,7 +31,7 @@
 
 ## حافظهٔ پروژه
 
-فقط در حالت `--project` و در نبود `--no-memory`، ماژول project_memory خلاصه را به اطلاعات مرجع فقط‌خواندنی Aider اضافه می‌کند. خروجی مدل در ثبت نتیجهٔ ویرایش و تست دخالتی ندارد. ویرایش از project_review و وضعیت تست از cmd_test نسخهٔ ثابت Aider می‌آید. خلاصه با برش متن، حذف قطعه‌کدهای حصاردار و نگهداری تعداد محدودی رویداد ساخته می‌شود. مدل اضافه‌ای اجرا نمی‌شود.
+فقط در حالت `--project` و در نبود `--no-memory`، ماژول project_memory خلاصه را به اطلاعات مرجع فقط‌خواندنی Aider اضافه می‌کند. خروجی مدل در ثبت نتیجهٔ ویرایش و تست دخالتی ندارد. ویرایش از project_review و وضعیت تست از cmd_test نسخهٔ ثابت Aider یا کد خروج run_cmd در چرخهٔ اصلاح می‌آید. خلاصه با برش متن، حذف قطعه‌کدهای حصاردار و نگهداری تعداد محدودی رویداد ساخته می‌شود. مدل اضافه‌ای اجرا نمی‌شود.
 
 مسیر ذخیره `.cache/ai-history/<path-hash>/memory-<branch-hash>.json` است. در حالت detached HEAD شناسهٔ کامیت بخشی از کلید است. هر نوشتن با قفل کوتاه و جایگزینی فایل موقت انجام می‌شود. هنگام ارتقای Aider، مسیرهای run_one، get_read_only_files_content و cmd_test را با دو اجرای جدا و یک تست ناموفق بررسی کنید.
 
@@ -45,7 +49,7 @@ demo=$(mktemp -d)
 cd "$demo" || exit 1
 echo 'int add(int a, int b) { return a - b; }' > add.cpp
 echo 'int add(int,int); int main(){return add(4,3)==7 ? 0 : 1;}' > test.cpp
-ai --test 'g++ add.cpp test.cpp -o check && ./check' -p 'Fix add using addition.' add.cpp
+ai . --sandbox --auto-fix 1 --test 'g++ add.cpp test.cpp -o check && ./check' -p 'Fix add using addition.' add.cpp
 g++ add.cpp test.cpp -o check && ./check && echo OK
 ```
 

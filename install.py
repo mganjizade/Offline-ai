@@ -28,16 +28,22 @@ def install(row):
         tmp.replace(dest)
         for _,p,*_ in jobs:p.unlink()
     print('Verified',name,flush=True)
-    if name.endswith('.gz'):subprocess.run(['tar','-xzf',name,'--strip-components=1','-C','runtime'],check=True)
+    if name.endswith('.gz'):
+        directory = 'runtime/vulkan' if name == '.cache/vulkan.tar.gz' else 'runtime'
+        Path(directory).mkdir(exist_ok=True)
+        subprocess.run(['tar','-xzf',name,'--strip-components=1','-C',directory],check=True)
 if __name__ == '__main__':
     import argparse, fcntl
     parser = argparse.ArgumentParser()
     group = parser.add_mutually_exclusive_group()
+    group.add_argument('--vulkan', action='store_true', help='Install the optional Vulkan runtime')
     group.add_argument('--embedding', action='store_true', help='Install optional E5 semantic search model')
     group.add_argument('--extras', action='store_true', help='Install additional models sequentially')
     args = parser.parse_args()
     rows = json.loads(Path('downloads.json').read_text())
-    if args.embedding:
+    if args.vulkan:
+        install(json.loads(Path('vulkan.json').read_text()))
+    elif args.embedding:
         with open('.cache/embedding.lock', 'w') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             install(json.loads(Path('embedding.json').read_text()))

@@ -14,7 +14,9 @@ assert [cfg[x]['model'] for x in ('code','general')] == [x[0] for x in rows[1:3]
 assert len(set(row[0] for row in rows)) == len(rows)
 embedding=json.loads(P('embedding.json').read_text())
 assert embedding[0].startswith('models/') and embedding[0].endswith('.gguf')
-for name,url,size,digest in rows+[embedding]:
+vulkan=json.loads(P('vulkan.json').read_text())
+assert vulkan[0]=='.cache/vulkan.tar.gz'
+for name,url,size,digest in rows+[embedding, vulkan]:
     assert url.startswith('https://') and size>0 and re.fullmatch('[a-f0-9]{64}',digest),name
     if name.endswith('.gguf') and name!=embedding[0]:
         assert name in [cfg[s]['model'] for s in cfg.sections()],name
@@ -29,6 +31,6 @@ if P('.git').exists():
         assert P(name).stat().st_size < 1_000_000,name
 print('Source checks passed')
 PY
-python3 -m unittest test_project_review test_project_memory test_project_tools >/dev/null
+python3 -m unittest test_project_review test_project_memory test_project_tools test_release >/dev/null
 ./ai --help >/dev/null
 ./ask --help >/dev/null

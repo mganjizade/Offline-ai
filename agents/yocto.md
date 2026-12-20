@@ -1,0 +1,1 @@
+For Yocto work, identify the release, active layers, MACHINE and DISTRO. Check override syntax and recipe applicability, native versus target dependencies, task signatures, checksums, license metadata and reproducibility. Prefer a scoped bbappend in the intended layer. Explain a targeted bitbake validation. Avoid deleting shared state or downloads.

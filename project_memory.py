@@ -56,6 +56,7 @@ class Memory:
         key = hashlib.sha256(self.branch.encode()).hexdigest()
         self.path = history / f'memory-{key}.json'
         self.request = ''
+        self.repairing = False
 
     def load(self):
         if not self.path.exists():
@@ -104,6 +105,28 @@ class Memory:
             elif note:
                 state['notes'] = [n for n in state.get('notes', []) if n != note][-3:] + [note]
 
+    def decision(self, text):
+        value = brief(text, 360)
+        if not value:
+            raise ValueError('Use /decision TEXT')
+        with self.update() as state:
+            items = state.setdefault('decisions', [])
+            if value not in items:
+                items.append(value)
+
+    def forget_decision(self, number):
+        with self.update() as state:
+            items = state.get('decisions', [])
+            if not number.isdecimal() or not 1 <= int(number) <= len(items):
+                raise ValueError('Specify a number from /decisions')
+            del items[int(number)-1]
+
+    def decisions(self):
+        if branch(self.root) != self.branch:
+            raise ValueError('Branch changed. Restart ai.')
+        return '\n'.join(f'{i}. {item}' for i, item in
+                         enumerate(self.load().get('decisions', []), 1)) or 'No decisions yet.'
+
     def turn(self, prompt, answer):
         request = brief(prompt)
         if not request:
@@ -142,6 +165,8 @@ class Memory:
             lines.append('درخواست قبلی: ' + prompt)
             if reply:
                 lines.append('گزیدهٔ پاسخ مدل (تأییدنشده): ' + reply)
+        for decision in data.get('decisions', [])[-4:]:
+            lines.append('تصمیم ثبت‌شدهٔ کاربر: ' + decision)
         for note in data.get('notes', []):
             lines.append('یادداشت کاربر: ' + note)
         if edit:
@@ -184,7 +209,7 @@ def enable(memory):
 
     context = safe(memory.describe) or ''
     print('Project memory: ' + ('loaded' if context else 'empty') +
-          ' | /memory /remember /next', flush=True)
+          ' | /memory /remember /next /decision /decisions', flush=True)
     for line in context.splitlines():
         if line.startswith('هشدار'):
             print(line)
@@ -200,6 +225,8 @@ def enable(memory):
 
     def run_one(coder, user_message, preproc):
         nonlocal context
+        if memory.repairing:
+            return original_turn(coder, user_message, preproc)
         if not user_message or coder.commands.is_command(user_message):
             return original_turn(coder, user_message, preproc)
         if memory.branch != branch(memory.root):
@@ -230,7 +257,7 @@ def enable(memory):
         """Show project memory, or use /memory clear to erase only the summary."""
         nonlocal context
         if args.strip() == 'clear':
-            if not commands.io.confirm_ask('Erase this branch summary?', default='n'):
+            if not commands.io.confirm_ask('Erase this branch summary and all its decisions?', default='n'):
                 return
             safe(memory.clear)
         context = safe(memory.describe) or ''
@@ -253,6 +280,25 @@ def enable(memory):
         """Set the next step, or use /next - to remove it."""
         note('next', args)
 
+    def decision(commands, args):
+        """Save an architecture decision for this branch."""
+        safe(memory.decision, args)
+        decisions(commands, '')
+
+    def decisions(commands, args):
+        """Show all saved architecture decisions."""
+        nonlocal context
+        context = safe(memory.describe) or ''
+        print(safe(memory.decisions) or '')
+
+    def forget_decision(commands, args):
+        """Remove a numbered decision from /decisions."""
+        safe(memory.forget_decision, args.strip())
+        decisions(commands, '')
+
+    Commands.cmd_decision = decision
+    Commands.cmd_decisions = decisions
+    Commands.cmd_forget_decision = forget_decision
     Coder.get_read_only_files_content = with_context
     Coder.run_one = run_one
     Commands.cmd_test = test

@@ -11,9 +11,15 @@ import sys
 import tempfile
 
 root = Path(__file__).resolve().parent
+sys.path.insert(0, str(root))
+from project_runtime import VERSION, PROFILES, doctor, profile_for, select_model
 models = configparser.ConfigParser(interpolation=None)
 models.read(root / 'models.ini')
 parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+parser.add_argument('--version', action='version', version='ai ' + VERSION)
+parser.add_argument('--doctor', action='store_true', help='Check ai installation (also: ai doctor)')
+parser.add_argument('--profile', choices=PROFILES, default='auto')
+parser.add_argument('--auto-fix', type=int, choices=range(1,4), help='Repair failed tests with approval, then roll back on failure')
 parser.add_argument('--project', type=Path, metavar='DIR',
                     help='Review proposed edits in DIR before applying and log Markdown diffs')
 tools = parser.add_mutually_exclusive_group()
@@ -30,13 +36,19 @@ memory_flags.add_argument('--memory', action='store_true',
                           help='Show the project and branch summary without starting the model')
 memory_flags.add_argument('--no-memory', action='store_true',
                           help='Do not load or update project memory for this session')
-parser.add_argument('-m', '--model', choices=models.sections(), default='code')
+parser.add_argument('-m', '--model', choices=['auto', *models.sections()], default='auto')
 parser.add_argument('--ask', action='store_true', help='Start in question mode without editing')
 parser.add_argument('--test', metavar='COMMAND', help='Run this trusted command after edits')
 parser.add_argument('-p', '--prompt', help='Send one request and exit')
 parser.add_argument('--read', action='append', default=[], metavar='FILE', help='Add read-only context')
-parser.add_argument('files', nargs='*', help='Files to edit')
-args = parser.parse_args()
+parser.add_argument('files', nargs='*', help='Optional project directory first, then files to edit (ai .)')
+args = parser.parse_intermixed_args()
+if args.doctor or sys.argv[1:] == ['doctor']:
+    sys.exit(doctor(root, models))
+if args.project is None and args.files and Path(args.files[0]).expanduser().is_dir():
+    args.project = Path(args.files.pop(0))
+if args.auto_fix and (not args.project or not args.test or not args.test.strip() or args.ask):
+    parser.error('--auto-fix requires a project and --test COMMAND in edit mode')
 operation = next((name for name in ('tasks','plan','team','search','checkpoints','rollback')
                   if getattr(args, name) is not None and getattr(args, name) is not False), None)
 if (args.memory or args.no_memory or operation or args.rag or args.sandbox) and args.project is None:
@@ -57,9 +69,14 @@ if args.project is not None:
             parser.error(f'Expected an existing project file: {name}')
 if args.ask and args.test:
     parser.error('--test requires edit mode')
+question = args.prompt or args.plan or args.team or ''
+profile = profile_for(Path.cwd(), question, args.profile)
+if args.model == 'auto':
+    installed = [name for name in models.sections() if (root / models[name]['model']).is_file()]
+    coding = not args.ask or args.files or args.read or profile != 'code'
+    args.model = select_model(installed, question, coding)
 history = root/'.cache/ai-history'/hashlib.sha256(os.fsencode(Path.cwd())).hexdigest()
 if args.memory:
-    sys.path.insert(0, str(root))
     from project_memory import Memory
     try:
         print(Memory(project, history).describe() or 'No project memory yet.')
@@ -67,7 +84,6 @@ if args.memory:
         parser.error(f'Cannot read project memory: {exc}')
     sys.exit(0)
 def project_operation():
-    sys.path.insert(0, str(root))
     from project_memory import Memory
     from project_tools import dispatch, ERRORS
     from project_work import Work
@@ -101,6 +117,8 @@ if args.project is not None:
     env['LOCAL_AIDER_PROJECT'] = str(project)
     env['LOCAL_AIDER_HISTORY'] = str(history)
     env['LOCAL_AIDER_MODEL'] = args.model
+    if args.auto_fix:
+        env['LOCAL_AIDER_FIX'] = str(args.auto_fix)
     if args.rag:
         env['LOCAL_AIDER_RAG'] = '1'
     if args.sandbox:
@@ -114,7 +132,11 @@ opts = [str(exe.with_name('python')), '-I', str(root/'local_aider.py'), '--model
         '--no-show-release-notes', '--no-auto-commits', '--no-dirty-commits',
         '--no-gitignore', '--no-auto-lint', '--no-detect-urls', '--map-tokens', '1024',
         '--edit-format', 'ask' if args.ask else 'diff', '--chat-language', 'Persian',
-        '--timeout', '600', '--read', str(root/'agents/code.md')]
+        '--timeout', '600', '--max-chat-history-tokens', '3500',
+        '--read', str(root / 'agents' / ('general.md' if args.ask and profile == 'code' and args.model in ('general', 'nemotron') else 'code.md'))]
+if profile != 'code':
+    opts += ['--read', str(root / 'agents' / (profile + '.md'))]
+print(f'ai {VERSION} | {args.model} | profile {profile}', flush=True)
 history.mkdir(mode=0o700, parents=True, exist_ok=True)
 opts += ['--chat-history-file', str(history/'chat.md'), '--input-history-file', str(history/'input')]
 git_root = subprocess.run(['git','rev-parse','--show-toplevel'], capture_output=True, text=True)
@@ -124,7 +146,7 @@ if args.project is not None:
     opts += ['--no-suggest-shell-commands']
     print(f'Project: {project} | Review diffs before writing | .ai/CHANGES.md', flush=True)
 if args.test:
-    opts += ['--test-cmd', args.test, '--auto-test']
+    opts += ['--test-cmd', args.test, '--no-auto-test' if args.auto_fix else '--auto-test']
 if args.prompt:
     opts += ['--message', args.prompt]
 for path in args.read:
