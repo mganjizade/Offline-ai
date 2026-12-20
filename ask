@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Stream one question to the local server with optional files."""
+import argparse, json, sys, urllib.request, urllib.error
+from pathlib import Path
+root = Path(__file__).resolve().parent
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('question')
+parser.add_argument('-m','--model',default='code')
+parser.add_argument('-a','--agent')
+parser.add_argument('-f','--file',type=Path, action='append',default=[])
+parser.add_argument('--no-work',action='store_true')
+args=parser.parse_args()
+agent=args.agent or ('general' if args.model in ('general','general-uncensored','nemotron') else 'code')
+if Path(agent).name!=agent:parser.error('Invalid agent name')
+def read(path):
+    try:
+        if not path.is_file() or path.stat().st_size>48000:
+            parser.error(f'Expected a text file up to 48 KB: {path}')
+        return path.read_text(encoding='utf8')
+    except (OSError,UnicodeError) as e:parser.error(str(e))
+system=read(root/'agents'/(agent+'.md'))
+if not args.no_work and agent!='general':
+    system+='\n'+read(root/'context/work.md')
+content=''.join(f'\n<file name="{p.name}">\n{read(p)}\n</file>\n' for p in args.file)+args.question
+data=dict(model=args.model,messages=[dict(role='system',content=system),dict(role='user',content=content)],stream=True,temperature=0.25 if agent!='general' else 0.7,max_tokens=3072)
+request=urllib.request.Request('http://127.0.0.1:8080/v1/chat/completions',json.dumps(data).encode(),{'Content-Type':'application/json'})
+try:
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request,timeout=600) as response:
+        for line in response:
+            if not line.startswith(b'data: '):continue
+            if line.strip()==b'data: [DONE]':break
+            event=json.loads(line[6:])
+            if 'error' in event:sys.exit(str(event['error']))
+            choice=event['choices'][0]
+            print(choice['delta'].get('content') or '',end='',flush=True)
+            if choice.get('finish_reason')=='length':print('\nOutput limit reached.',file=sys.stderr)
+        print()
+except urllib.error.HTTPError as e:sys.exit(e.read().decode())
+except OSError as e:sys.exit(f'{e} — check ./up.sh')

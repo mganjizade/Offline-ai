@@ -1,0 +1,61 @@
+#!/usr/bin/python3 -I
+"""Run Aider against the offline llama.cpp server from the current project."""
+import argparse
+import hashlib
+import configparser
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parent
+models = configparser.ConfigParser(interpolation=None)
+models.read(root / 'models.ini')
+parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+parser.add_argument('-m', '--model', choices=models.sections(), default='code')
+parser.add_argument('--ask', action='store_true', help='Start in question mode without editing')
+parser.add_argument('--test', metavar='COMMAND', help='Run this trusted command after edits')
+parser.add_argument('-p', '--prompt', help='Send one request and exit')
+parser.add_argument('--read', action='append', default=[], metavar='FILE', help='Add read-only context')
+parser.add_argument('files', nargs='*', help='Files to edit')
+args = parser.parse_args()
+if args.ask and args.test:
+    parser.error('--test requires edit mode')
+if not (root / models[args.model]['model']).is_file():
+    parser.error(f'{args.model} is not downloaded yet. Check {root}/status.sh')
+exe = root / '.aider-env/bin/aider'
+if not exe.is_file():
+    parser.error('Aider is not installed yet')
+subprocess.run([root / 'up.sh'], check=True)
+env = {k:v for k,v in os.environ.items() if not k.startswith(('AIDER_', 'OPENAI_', 'LITELLM_'))}
+env.update(OPENAI_API_BASE='http://127.0.0.1:8080/v1', OPENAI_API_KEY='local',
+           NO_PROXY='localhost,127.0.0.1', no_proxy='localhost,127.0.0.1',
+           LITELLM_LOCAL_MODEL_COST_MAP='True', LITELLM_TELEMETRY='False',
+           TIKTOKEN_CACHE_DIR=str(root/'.cache/tiktoken'), DO_NOT_TRACK='1')
+model = 'openai/' + args.model
+opts = [str(exe.with_name('python')), '-I', str(root/'local_aider.py'), '--model', model, '--weak-model', model,
+        '--openai-api-base', env['OPENAI_API_BASE'],
+        '--env-file', '/dev/null', '--no-analytics', '--no-check-update',
+        '--no-show-release-notes', '--no-auto-commits', '--no-dirty-commits',
+        '--no-gitignore', '--no-auto-lint', '--no-detect-urls', '--map-tokens', '1024',
+        '--edit-format', 'ask' if args.ask else 'diff', '--chat-language', 'Persian',
+        '--timeout', '600', '--read', str(root/'agents/code.md')]
+history = root/'.cache/ai-history'/hashlib.sha256(os.fsencode(Path.cwd())).hexdigest()
+history.mkdir(mode=0o700, parents=True, exist_ok=True)
+opts += ['--chat-history-file', str(history/'chat.md'), '--input-history-file', str(history/'input')]
+if subprocess.run(['git','rev-parse','--is-inside-work-tree'], capture_output=True).returncode:
+    opts.append('--no-git')
+if args.test:
+    opts += ['--test-cmd', args.test, '--auto-test']
+if args.prompt:
+    opts += ['--message', args.prompt]
+for path in args.read:
+    opts += ['--read', str(Path(path).absolute())]
+with tempfile.TemporaryDirectory(prefix='local-aider-') as tmp:
+    metadata = Path(tmp)/'model.json'
+    metadata.write_text(json.dumps({model:dict(max_tokens=16384, max_input_tokens=16384,
+        max_output_tokens=4096, input_cost_per_token=0, output_cost_per_token=0,
+        litellm_provider='openai', mode='chat')}))
+    opts += ['--model-metadata-file', str(metadata), '--model-settings-file', '/dev/null']
+    raise SystemExit(subprocess.call(opts + [str(Path(f).absolute()) for f in args.files], env=env))
