@@ -22,7 +22,11 @@ tar --format=gnu -cf "$stage/$name" -C "$stage/source" .
 python3 - "${1:-}" "$stage/$name" <<'PY'
 import hashlib, json, pathlib, subprocess, sys
 rows = json.loads(pathlib.Path('downloads.json').read_text())
-for name, _, size, digest in (rows if sys.argv[1] else rows[:3]):
+files = rows if sys.argv[1] else rows[:3]
+embedding = json.loads(pathlib.Path('embedding.json').read_text())
+if pathlib.Path(embedding[0]).exists():
+    files.append(embedding)
+for name, _, size, digest in files:
     p = pathlib.Path(name)
     if p.is_symlink() or not p.is_file() or p.stat().st_size != size:
         sys.exit(f'Missing or incomplete: {name}')

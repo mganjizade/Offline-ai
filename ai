@@ -16,6 +16,15 @@ models.read(root / 'models.ini')
 parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
 parser.add_argument('--project', type=Path, metavar='DIR',
                     help='Review proposed edits in DIR before applying and log Markdown diffs')
+tools = parser.add_mutually_exclusive_group()
+tools.add_argument('--tasks', action='store_true', help='List saved project tasks')
+tools.add_argument('--plan', metavar='GOAL', help='Propose a plan for approval')
+tools.add_argument('--team', metavar='QUESTION', help='Run independent local reviews')
+tools.add_argument('--search', metavar='QUERY', help='Search project source with line numbers')
+tools.add_argument('--checkpoints', action='store_true', help='List recent checkpoints')
+tools.add_argument('--rollback', nargs='?', const='', metavar='ID', help='Preview and restore an edit')
+parser.add_argument('--rag', action='store_true', help='Retrieve relevant code for each model request')
+parser.add_argument('--sandbox', action='store_true', help='Isolate /run, !, /test and --test in Bubblewrap')
 memory_flags = parser.add_mutually_exclusive_group()
 memory_flags.add_argument('--memory', action='store_true',
                           help='Show the project and branch summary without starting the model')
@@ -28,8 +37,13 @@ parser.add_argument('-p', '--prompt', help='Send one request and exit')
 parser.add_argument('--read', action='append', default=[], metavar='FILE', help='Add read-only context')
 parser.add_argument('files', nargs='*', help='Files to edit')
 args = parser.parse_args()
-if (args.memory or args.no_memory) and args.project is None:
-    parser.error('--memory and --no-memory require --project DIR')
+operation = next((name for name in ('tasks','plan','team','search','checkpoints','rollback')
+                  if getattr(args, name) is not None and getattr(args, name) is not False), None)
+if (args.memory or args.no_memory or operation or args.rag or args.sandbox) and args.project is None:
+    parser.error('Project options require --project DIR')
+if operation and (args.prompt or args.test or args.ask or args.read or args.files or args.memory
+                  or args.rag or args.sandbox):
+    parser.error('Run one project operation at a time')
 if args.memory and (args.prompt or args.test or args.ask or args.read or args.files):
     parser.error('--memory only displays the saved summary')
 if args.project is not None:
@@ -52,8 +66,27 @@ if args.memory:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.error(f'Cannot read project memory: {exc}')
     sys.exit(0)
+def project_operation():
+    sys.path.insert(0, str(root))
+    from project_memory import Memory
+    from project_tools import dispatch, ERRORS
+    from project_work import Work
+    work = Work(project, history)
+    memory = None if args.no_memory else Memory(project, history)
+    value = getattr(args, operation)
+    try:
+        print(dispatch(work, memory, args.model, operation, value if isinstance(value,str) else ''))
+    except ERRORS as exc:
+        parser.error(str(exc))
+    sys.exit(0)
+
+if operation and operation not in ('plan','team'):
+    project_operation()
 if not (root / models[args.model]['model']).is_file():
     parser.error(f'{args.model} is not downloaded yet. Check {root}/status.sh')
+if operation:
+    subprocess.run([root / 'up.sh'], check=True)
+    project_operation()
 exe = root / '.aider-env/bin/aider'
 if not exe.is_file():
     parser.error('Aider is not installed yet')
@@ -63,10 +96,15 @@ env.update(OPENAI_API_BASE='http://127.0.0.1:8080/v1', OPENAI_API_KEY='local',
            NO_PROXY='localhost,127.0.0.1', no_proxy='localhost,127.0.0.1',
            LITELLM_LOCAL_MODEL_COST_MAP='True', LITELLM_TELEMETRY='False',
            TIKTOKEN_CACHE_DIR=str(root/'.cache/tiktoken'), DO_NOT_TRACK='1')
-env.pop('LOCAL_AIDER_PROJECT', None)
-env.pop('LOCAL_AIDER_MEMORY', None)
+env = {k:v for k,v in env.items() if not k.startswith('LOCAL_AIDER_')}
 if args.project is not None:
     env['LOCAL_AIDER_PROJECT'] = str(project)
+    env['LOCAL_AIDER_HISTORY'] = str(history)
+    env['LOCAL_AIDER_MODEL'] = args.model
+    if args.rag:
+        env['LOCAL_AIDER_RAG'] = '1'
+    if args.sandbox:
+        env['LOCAL_AIDER_SANDBOX'] = '1'
     if not args.no_memory:
         env['LOCAL_AIDER_MEMORY'] = str(history)
 model = 'openai/' + args.model

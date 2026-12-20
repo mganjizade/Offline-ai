@@ -12,9 +12,11 @@ cfg=configparser.ConfigParser(interpolation=None)
 cfg.read('models.ini')
 assert [cfg[x]['model'] for x in ('code','general')] == [x[0] for x in rows[1:3]]
 assert len(set(row[0] for row in rows)) == len(rows)
-for name,url,size,digest in rows:
+embedding=json.loads(P('embedding.json').read_text())
+assert embedding[0].startswith('models/') and embedding[0].endswith('.gguf')
+for name,url,size,digest in rows+[embedding]:
     assert url.startswith('https://') and size>0 and re.fullmatch('[a-f0-9]{64}',digest),name
-    if name.endswith('.gguf'):
+    if name.endswith('.gguf') and name!=embedding[0]:
         assert name in [cfg[s]['model'] for s in cfg.sections()],name
 for doc in P('.').glob('*.md'):
     for path in re.findall(r'\]\(([^):]+)\)',doc.read_text()):
@@ -27,6 +29,6 @@ if P('.git').exists():
         assert P(name).stat().st_size < 1_000_000,name
 print('Source checks passed')
 PY
-python3 -m unittest test_project_review test_project_memory >/dev/null
+python3 -m unittest test_project_review test_project_memory test_project_tools >/dev/null
 ./ai --help >/dev/null
 ./ask --help >/dev/null

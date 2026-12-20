@@ -32,10 +32,16 @@ def install(row):
 if __name__ == '__main__':
     import argparse, fcntl
     parser = argparse.ArgumentParser()
-    parser.add_argument('--extras', action='store_true', help='Install additional models sequentially')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--embedding', action='store_true', help='Install optional E5 semantic search model')
+    group.add_argument('--extras', action='store_true', help='Install additional models sequentially')
     args = parser.parse_args()
     rows = json.loads(Path('downloads.json').read_text())
-    if args.extras:
+    if args.embedding:
+        with open('.cache/embedding.lock', 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            install(json.loads(Path('embedding.json').read_text()))
+    elif args.extras:
         with open('.cache/extras.lock', 'w') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             for row in rows[3:]:

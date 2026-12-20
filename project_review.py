@@ -1,5 +1,6 @@
 """Approval gate for Aider 0.86.2 SEARCH/REPLACE batches."""
 from datetime import datetime
+from contextlib import nullcontext
 import difflib
 import os
 from pathlib import Path
@@ -42,8 +43,8 @@ def save(path, text):
 
 
 def diff(name, old, new):
-    lines = difflib.unified_diff((old or '').splitlines(True), new.splitlines(True),
-                                 'a/'+name if old is not None else '/dev/null', 'b/'+name)
+    lines = difflib.unified_diff((old or '').splitlines(True), (new or '').splitlines(True),
+                                 'a/'+name if old is not None else '/dev/null', 'b/'+name if new is not None else '/dev/null')
     return ''.join(line if line.endswith('\n') else line+'\n\\ No newline at end of file\n'
                    for line in lines)
 
@@ -64,6 +65,8 @@ def propose(coder, root, edits):
         crlf = '\r\n' in current and '\n' not in current.replace('\r\n', '')
         if not before.strip():
             updated = current + strip_quoted_wrapping(after, str(path), coder.fence)
+        elif original is None:
+            raise ValueError(f'SEARCH requires an existing file: {rel}')
         else:
             updated = do_replace(str(path), current.replace('\r\n', '\n'), before, after, coder.fence)
         if updated is None:
@@ -74,7 +77,7 @@ def propose(coder, root, edits):
     return {p: pair for p, pair in pending.items() if pair[0] != pair[1]}
 
 
-def review(root, changes, confirm=input):
+def review(root, changes, confirm=input, work=None, action='Apply these changes'):
     if not changes:
         return set()
     log = checked(root, root/'.ai/CHANGES.md')
@@ -83,32 +86,43 @@ def review(root, changes, confirm=input):
     patches = {p: diff(str(p.relative_to(root)), *pair) for p, pair in changes.items()}
     for path in changes:
         checked(root, path)
-    preview = ''.join(patches.values())
+    preview = ''.join(patch or f'{p.relative_to(root)} (empty file)\n' for p, patch in patches.items())
     print(''.join(c if c in '\n\t' or c.isprintable() else repr(c)[1:-1] for c in preview))
     try:
-        answer = confirm('Apply these changes and write .ai/{PLAN,CHANGES}.md? [y/N] ')
+        answer = confirm(action + ' and write .ai/{PLAN,CHANGES}.md? [y/N] ')
     except EOFError:
         return set()
     if answer.strip().lower() not in ('y', 'yes', 'بله'):
         print('Skipped. No edits applied.')
         return set()
+    with work.lock() if work else nullcontext():
+        return _apply(root, changes, work, action, preview, log, plan, stamp, patches)
+
+
+def _apply(root, changes, work, action, preview, log, plan, stamp, patches):
     for path, (old, _) in changes.items():
         if snapshot(checked(root, path)) != old:
             raise ValueError(f'File changed during review: {path}. Please retry.')
     history = snapshot(checked(root, log)) or '# گزارش تغییرات\n'
-    entry = f'\n## {stamp}\n\n'
+    key = work.checkpoint(changes) if work else ''
+    entry = f'\n## {stamp} {action} {key}\n\n'
     save(checked(root, plan), '# آخرین تغییرات تأییدشده\n'+entry+
          ''.join(f'- `{p.relative_to(root)}`\n' for p in changes)+'\n```diff\n'+preview+'```\n')
     applied = set()
     for path, (_, updated) in changes.items():
-        save(checked(root, path), updated)
+        if snapshot(checked(root, path)) != changes[path][0]:
+            raise ValueError(f'Concurrent modification: {path}')
+        if updated is None:
+            path.unlink()
+        else:
+            save(checked(root, path), updated)
         applied.add(path)
         entry += f'### `{path.relative_to(root)}`\n\n```diff\n{patches[path]}```\n\n'
         save(checked(root, log), history + entry)
     return applied
 
 
-def enable(root, record=None):
+def enable(root, record=None, work=None):
     from aider.coders.base_coder import Coder
     from aider import utils
     utils.find_common_root = lambda files: str(root)
@@ -121,7 +135,7 @@ def enable(root, record=None):
             return set()
         try:
             changes = propose(coder, root, coder.get_edits())
-            applied = review(root, changes)
+            applied = review(root, changes, work=work)
         except (ValueError, OSError) as exc:
             coder.io.tool_error(str(exc))
             if record:

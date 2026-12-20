@@ -24,12 +24,21 @@ if os.environ.get("LOCAL_AIDER_PROJECT"):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import project_review
     project = Path(os.environ["LOCAL_AIDER_PROJECT"])
+    from project_work import Work
+    import project_tools
+    work = Work(project, Path(os.environ["LOCAL_AIDER_HISTORY"]))
+    memory = None
     record = None
     if os.environ.get("LOCAL_AIDER_MEMORY"):
         import project_memory
-        record = project_memory.enable(project_memory.Memory(
-            project, Path(os.environ["LOCAL_AIDER_MEMORY"])))
-    project_review.enable(project, record)
+        memory = project_memory.Memory(project, Path(os.environ["LOCAL_AIDER_MEMORY"]))
+        record = project_memory.enable(memory)
+    project_review.enable(project, record, work)
+    project_tools.enable(work, memory, os.environ["LOCAL_AIDER_MODEL"], record,
+                         bool(os.environ.get("LOCAL_AIDER_RAG")))
+    if os.environ.get("LOCAL_AIDER_SANDBOX"):
+        import project_sandbox
+        project_sandbox.enable(project)
     if "--no-git" in sys.argv:
         app.get_git_root = lambda: None
 raise SystemExit(app.main())
