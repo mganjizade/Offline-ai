@@ -77,6 +77,7 @@ git push -u origin main
 
 ```bash
 sudo apt install cmake g++ qtbase5-dev qtwayland5 dpkg-dev desktop-file-utils squashfs-tools zstd
+UV_CACHE_DIR="$PWD/.cache/uv" uv python install --no-bin --install-dir "$PWD/.cache/python" 3.12
 ./verify.sh
 ./packaging/build.sh
 ./packaging/test.sh

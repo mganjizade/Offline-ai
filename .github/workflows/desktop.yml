@@ -32,7 +32,8 @@ jobs:
         run: |
           ./verify.sh
           test "$(./ai --version)" = "ai 1.1.0"
-          ./setup.sh --agent-only
+          UV_CACHE_DIR="$PWD/.cache/uv" uv python install --no-bin --install-dir "$PWD/.cache/python" 3.12
+          UV_MANAGED_PYTHON=1 ./setup.sh --agent-only
           ./install.py --runtime-only
           ./install.py --vulkan
       - name: Package and test offline installation
