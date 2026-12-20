@@ -1,6 +1,7 @@
-"""Read-only planner and independent reviewers using the single local CPU server."""
+"""Read-only planner and independent reviewers using the local model server."""
 
 import http.client
+import desktop_io
 import json
 from contextlib import closing
 
@@ -93,7 +94,11 @@ def plan(work, goal, model, memory, confirm=input):
     for i, step in enumerate(steps, 1):
         print(f"{i}. {step}")
     try:
-        answer = confirm("Save this plan and replace the current task list? [y/N] ")
+        if desktop_io.channel and confirm is input:
+            preview = "\n".join(f"{n}. {step}" for n, step in enumerate(steps, 1))
+            answer = "yes" if desktop_io.approved("plan", preview) else "no"
+        else:
+            answer = confirm("Save this plan and replace the current task list? [y/N] ")
     except EOFError:
         return "Plan not saved."
     if answer.strip().lower() not in ("y", "yes", "بله"):

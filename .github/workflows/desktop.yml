@@ -1,0 +1,49 @@
+name: Build and publish desktop 1.1.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/desktop.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    if: github.ref == 'refs/heads/main' && github.repository == 'mganjizade/Offline-ai' && (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release desktop 1.1.0'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends qtbase5-dev qtwayland5 desktop-file-utils squashfs-tools zstd python3-venv
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install uv==0.13.5
+          curl -fsSL --retry 3 https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o "$RUNNER_TEMP/tools/bin/appimagetool"
+          echo "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03  $RUNNER_TEMP/tools/bin/appimagetool" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/tools/bin/appimagetool"
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+      - name: Verify source and prepare dependencies without model weights
+        run: |
+          ./verify.sh
+          test "$(./ai --version)" = "ai 1.1.0"
+          ./setup.sh --agent-only
+          ./install.py --runtime-only
+          ./install.py --vulkan
+      - name: Package and test offline installation
+        run: |
+          ./packaging/build.sh
+          ./packaging/test.sh
+      - name: Publish both verified packages and the checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist/desktop
+          sha256sum -c SHA256SUMS
+          gh release create v1.1.0 --target "$GITHUB_SHA" --title "Offline AI 1.1.0 • Qt Desktop" \
+            --notes-file ../../packaging/RELEASE.md offline-ai_1.1.0_amd64.deb Offline-AI-1.1.0-x86_64.AppImage SHA256SUMS

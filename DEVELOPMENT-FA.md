@@ -68,3 +68,18 @@ git ls-files
 git remote add origin https://github.com/OWNER/REPOSITORY.git
 git push -u origin main
 ```
+
+## ساخت و تست رابط گرافیکی
+
+برنامهٔ Qt با زبان C++17 در desktop قرار دارد. `desktop_io.py` کانال رویدادهای JSON را از خروجی عادی موتور جدا می‌کند. هر پنجرهٔ تأیید یک شناسهٔ یک‌بارمصرف دارد. تأیید ناقص یا پاسخ متعلق به پنجرهٔ دیگر رد می‌شود.
+
+برای ساخت بستهٔ لینوکس amd64 به نصب کامل سورس با `./setup.sh`، کش uv همان پروژه، `./install.py --vulkan` و [AppImageTool](https://github.com/AppImage/appimagetool/releases) در PATH نیاز دارید. در اوبونتو با ابزارهای زیر ساخت را انجام دهید.
+
+```bash
+sudo apt install cmake g++ qtbase5-dev qtwayland5 dpkg-dev desktop-file-utils squashfs-tools zstd
+./verify.sh
+./packaging/build.sh
+./packaging/test.sh
+```
+
+اسکریپت ساخت، Python مدیریت‌شده و نصب تمیز وابستگی‌های ثابت را از کش آماده می‌کند. فقط کد مشخص، پروفایل‌ها، مستندات، آرشیوهای موتور و شمارندهٔ توکن به بسته می‌روند. AppImage کتابخانه‌های Qt و اطلاعیه‌های مجوز آن‌ها را هم دارد. نتیجه در `dist/desktop` است. اسکریپت تست هر دو فرمت را با HOME و محل تنظیمات موقت اجرا می‌کند و بدون نصب سراسری سازگاری راه‌اندازی آفلاین را می‌سنجد.

@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 PROFILES = ("auto", "code", "qt", "kernel", "yocto")
 KEYWORDS = {
     "yocto": r"\b(yocto|bitbake|bbappend|openembedded)\b|یوکتو",
@@ -116,6 +116,12 @@ def doctor(root, models):
         except (OSError, subprocess.TimeoutExpired):
             pass
     print(devices or "Vulkan unavailable (optional, ./install.py --vulkan and a working driver)")
+    npu = Path("/sys/class/accel/accel0/device/driver")
+    if npu.is_symlink() and npu.resolve().name == "amdxdna":
+        import resource
+        limit = resource.getrlimit(resource.RLIMIT_MEMLOCK)[0]
+        size = f"{limit // 1024**2} MiB" if limit >= 0 else "unlimited"
+        print(f"AMD NPU detected | memlock {size} | GGUF uses CPU or Vulkan. See NPU-FA.md")
     if shutil.which("systemctl"):
         try:
             result = subprocess.run(

@@ -1,5 +1,6 @@
 """One approval-gated edit, test and repair cycle per project request."""
 
+import desktop_io
 from project_memory import brief, timestamp
 from project_review import checked, review, save, snapshot
 
@@ -33,6 +34,7 @@ class Cycle:
                 raise ValueError(f"File changed outside the cycle: {path}")
 
     def report(self, message):
+        desktop_io.emit('status', message)
         print(message, flush=True)
         try:
             with self.work.lock():

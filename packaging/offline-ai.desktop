@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Offline AI
+Name[fa]=دستیار آفلاین
+GenericName=Local coding assistant
+Comment=Discuss and edit a project with an offline coding assistant
+Comment[fa]=گفت‌وگو، بازبینی و ویرایش کد با مدل محلی
+Exec=offline-ai
+Icon=offline-ai
+Terminal=false
+Categories=Development;
+StartupNotify=true
+StartupWMClass=offline-ai

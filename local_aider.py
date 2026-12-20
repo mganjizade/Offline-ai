@@ -46,7 +46,10 @@ if os.environ.get("LOCAL_AIDER_PROJECT"):
     if os.environ.get("LOCAL_AIDER_FIX"):
         import project_cycle
         failures = project_cycle.enable(work, int(os.environ["LOCAL_AIDER_FIX"]), memory, record)
+    if os.environ.get("LOCAL_AIDER_CHANNEL"):
+        import desktop_io
+        desktop_io.attach(int(os.environ["LOCAL_AIDER_CHANNEL"]))
     if "--no-git" in sys.argv:
         app.get_git_root = lambda: None
 status = app.main()
-raise SystemExit(status or (1 if (failures or context_errors) and "--message" in sys.argv else 0))
+raise SystemExit(status or (1 if (failures or context_errors) and any(arg.split("=")[0] == "--message" for arg in sys.argv) else 0))

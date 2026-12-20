@@ -7,15 +7,28 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import sys
 import tempfile
 
 root = Path(__file__).resolve().parent
 sys.path.insert(0, str(root))
 from project_runtime import VERSION, PROFILES, doctor, profile_for, select_model
+if sys.argv[1:2] == ['gui']:
+    if len(sys.argv)>3:
+        sys.exit('Usage: ai gui [DIR]')
+    folder = Path(sys.argv[2] if len(sys.argv)==3 else '.').expanduser().resolve()
+    if not folder.is_dir():
+        sys.exit(f'Unknown project folder: {folder}')
+    program = shutil.which('offline-ai') or root/'desktop/run.sh'
+    if not Path(program).is_file():
+        sys.exit('Launch the Offline AI AppImage or install the desktop package.')
+    os.environ['OFFLINE_AI_HOME'] = str(root)
+    os.execv(program, [str(program), '--project', str(folder)])
 models = configparser.ConfigParser(interpolation=None)
 models.read(root / 'models.ini')
-parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False, epilog="Open the Qt desktop with ai gui [DIR]")
+parser.add_argument('--desktop', action='store_true', help=argparse.SUPPRESS)
 parser.add_argument('--version', action='version', version='ai ' + VERSION)
 parser.add_argument('--doctor', action='store_true', help='Check ai installation (also: ai doctor)')
 parser.add_argument('--profile', choices=PROFILES, default='auto')
@@ -43,6 +56,12 @@ parser.add_argument('-p', '--prompt', help='Send one request and exit')
 parser.add_argument('--read', action='append', default=[], metavar='FILE', help='Add read-only context')
 parser.add_argument('files', nargs='*', help='Optional project directory first, then files to edit (ai .)')
 args = parser.parse_intermixed_args()
+channel = None
+if args.desktop:
+    import desktop_io
+    if not args.project:
+        parser.error('Desktop requires an explicit project')
+    channel = desktop_io.connect()
 if args.doctor or sys.argv[1:] == ['doctor']:
     sys.exit(doctor(root, models))
 if args.project is None and args.files and Path(args.files[0]).expanduser().is_dir():
@@ -79,7 +98,11 @@ history = root/'.cache/ai-history'/hashlib.sha256(os.fsencode(Path.cwd())).hexdi
 if args.memory:
     from project_memory import Memory
     try:
-        print(Memory(project, history).describe() or 'No project memory yet.')
+        summary = Memory(project, history).describe() or 'No project memory yet.'
+        if args.desktop:
+            desktop_io.emit('result', summary)
+        else:
+            print(summary)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.error(f'Cannot read project memory: {exc}')
     sys.exit(0)
@@ -91,7 +114,11 @@ def project_operation():
     memory = None if args.no_memory else Memory(project, history)
     value = getattr(args, operation)
     try:
-        print(dispatch(work, memory, args.model, operation, value if isinstance(value,str) else ''))
+        result = dispatch(work, memory, args.model, operation, value if isinstance(value,str) else '')
+        if args.desktop:
+            desktop_io.emit('result', result)
+        else:
+            print(result)
     except ERRORS as exc:
         parser.error(str(exc))
     sys.exit(0)
@@ -117,6 +144,8 @@ if args.project is not None:
     env['LOCAL_AIDER_PROJECT'] = str(project)
     env['LOCAL_AIDER_HISTORY'] = str(history)
     env['LOCAL_AIDER_MODEL'] = args.model
+    if args.desktop:
+        env['LOCAL_AIDER_CHANNEL'] = str(channel)
     if args.auto_fix:
         env['LOCAL_AIDER_FIX'] = str(args.auto_fix)
     if args.rag:
@@ -147,8 +176,12 @@ if args.project is not None:
     print(f'Project: {project} | Review diffs before writing | .ai/CHANGES.md', flush=True)
 if args.test:
     opts += ['--test-cmd', args.test, '--no-auto-test' if args.auto_fix else '--auto-test']
+if args.desktop:
+    if not args.prompt or (args.test and not (args.sandbox and args.auto_fix)):
+        parser.error('Desktop messages require a prompt, isolated tests and bounded retries')
+    opts += ['--no-pretty', '--stream']
 if args.prompt:
-    opts += ['--message', args.prompt]
+    opts += ['--message=' + args.prompt]
 for path in args.read:
     opts += ['--read', str(Path(path).absolute())]
 with tempfile.TemporaryDirectory(prefix='local-aider-') as tmp:
@@ -157,4 +190,5 @@ with tempfile.TemporaryDirectory(prefix='local-aider-') as tmp:
         max_output_tokens=4096, input_cost_per_token=0, output_cost_per_token=0,
         litellm_provider='openai', mode='chat')}))
     opts += ['--model-metadata-file', str(metadata), '--model-settings-file', '/dev/null']
-    raise SystemExit(subprocess.call(opts + [str(Path(f).absolute()) for f in args.files], env=env))
+    raise SystemExit(subprocess.call(opts + [str(Path(f).absolute()) for f in args.files], env=env,
+                                     pass_fds=() if channel is None else (channel,)))

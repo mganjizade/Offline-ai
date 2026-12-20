@@ -26,3 +26,7 @@ AI-offline.tar*
 .aws/
 dist/
 .ai/
+*.deb
+*.AppImage
+*.q4nx
+*.AppDir/

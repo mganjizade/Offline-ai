@@ -2,6 +2,7 @@
 from datetime import datetime
 from contextlib import nullcontext
 import difflib
+import desktop_io
 import os
 from pathlib import Path
 import tempfile
@@ -89,10 +90,15 @@ def review(root, changes, confirm=input, work=None, action='Apply these changes'
     preview = ''.join(patch or f'{p.relative_to(root)} (empty file)\n' for p, patch in patches.items())
     print(''.join(c if c in '\n\t' or c.isprintable() else repr(c)[1:-1] for c in preview))
     try:
-        answer = confirm(action + ' and write .ai/{PLAN,CHANGES}.md? [y/N] ')
+        if desktop_io.channel and confirm is input:
+            accepted = desktop_io.approved('rollback' if action.startswith('Rollback') else 'edit', preview)
+            answer = 'yes' if accepted else 'no'
+        else:
+            answer = confirm(action + ' and write .ai/{PLAN,CHANGES}.md? [y/N] ')
     except EOFError:
         return set()
     if answer.strip().lower() not in ('y', 'yes', 'بله'):
+        desktop_io.emit('status', 'تغییرات رد شد.')
         print('Skipped. No edits applied.')
         return set()
     with work.lock() if work else nullcontext():
@@ -119,6 +125,7 @@ def _apply(root, changes, work, action, preview, log, plan, stamp, patches):
     batch[plan] = last_plan, report
     batch[log] = history, (history or '# گزارش تغییرات\n') + entry
     write_batch(root, batch)
+    desktop_io.emit('status', f'{len(changes)} فایل تغییر کرد. شناسهٔ بازیابی {key}')
     if work and work.cycle:
         work.cycle.accept(changes)
     return set(changes)

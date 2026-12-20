@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$(realpath "$0")")"
-for f in *.sh; do bash -n "$f"; done
+for f in *.sh desktop/*.sh packaging/*.sh packaging/AppRun; do bash -n "$f"; done
 python3 - <<'PY'
 import configparser, json, pathlib, re, subprocess
 P = pathlib.Path
-for f in ['ask','ai',*P('.').glob('*.py')]:
+for f in ['ask','ai','packaging/qt-libs.py',*P('.').glob('*.py')]:
     compile(P(f).read_text(), str(f), 'exec')
 rows=json.loads(P('downloads.json').read_text())
 cfg=configparser.ConfigParser(interpolation=None)
@@ -27,10 +27,10 @@ if P('.git').exists():
     for name in subprocess.check_output(['git','ls-files','-z']).decode().split('\0'):
         if not name: continue
         assert not name.startswith(('models/','runtime/','context/','.cache/','.aider','dist/','.env')),name
-        assert not name.lower().endswith(('.gguf','.tar','.tar.gz','.partial')),name
+        assert not name.lower().endswith(('.gguf','.q4nx','.deb','.appimage','.tar','.tar.gz','.partial')),name
         assert P(name).stat().st_size < 1_000_000,name
 print('Source checks passed')
 PY
-python3 -m unittest test_project_review test_project_memory test_project_tools test_release >/dev/null
+python3 -m unittest test_project_review test_project_memory test_project_tools test_release test_desktop >/dev/null
 ./ai --help >/dev/null
 ./ask --help >/dev/null
