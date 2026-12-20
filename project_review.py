@@ -108,7 +108,7 @@ def review(root, changes, confirm=input):
     return applied
 
 
-def enable(root):
+def enable(root, record=None):
     from aider.coders.base_coder import Coder
     from aider import utils
     utils.find_common_root = lambda files: str(root)
@@ -124,7 +124,11 @@ def enable(root):
             applied = review(root, changes)
         except (ValueError, OSError) as exc:
             coder.io.tool_error(str(exc))
+            if record:
+                record(set(), 'خطا در ویرایش، وضعیت فایل‌ها را بررسی کن')
             return set()
+        if changes and record:
+            record(applied, 'اعمال شد' if applied else 'تأیید نشد و اعمال نشد')
         coder.abs_fnames.update(map(str, applied))
         if applied:
             coder.io.tool_output(f'Applied {len(applied)} file(s). See .ai/CHANGES.md')

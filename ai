@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 root = Path(__file__).resolve().parent
@@ -15,6 +16,11 @@ models.read(root / 'models.ini')
 parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
 parser.add_argument('--project', type=Path, metavar='DIR',
                     help='Review proposed edits in DIR before applying and log Markdown diffs')
+memory_flags = parser.add_mutually_exclusive_group()
+memory_flags.add_argument('--memory', action='store_true',
+                          help='Show the project and branch summary without starting the model')
+memory_flags.add_argument('--no-memory', action='store_true',
+                          help='Do not load or update project memory for this session')
 parser.add_argument('-m', '--model', choices=models.sections(), default='code')
 parser.add_argument('--ask', action='store_true', help='Start in question mode without editing')
 parser.add_argument('--test', metavar='COMMAND', help='Run this trusted command after edits')
@@ -22,6 +28,10 @@ parser.add_argument('-p', '--prompt', help='Send one request and exit')
 parser.add_argument('--read', action='append', default=[], metavar='FILE', help='Add read-only context')
 parser.add_argument('files', nargs='*', help='Files to edit')
 args = parser.parse_args()
+if (args.memory or args.no_memory) and args.project is None:
+    parser.error('--memory and --no-memory require --project DIR')
+if args.memory and (args.prompt or args.test or args.ask or args.read or args.files):
+    parser.error('--memory only displays the saved summary')
 if args.project is not None:
     project = args.project.expanduser().resolve()
     if not project.is_dir():
@@ -33,6 +43,15 @@ if args.project is not None:
             parser.error(f'Expected an existing project file: {name}')
 if args.ask and args.test:
     parser.error('--test requires edit mode')
+history = root/'.cache/ai-history'/hashlib.sha256(os.fsencode(Path.cwd())).hexdigest()
+if args.memory:
+    sys.path.insert(0, str(root))
+    from project_memory import Memory
+    try:
+        print(Memory(project, history).describe() or 'No project memory yet.')
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        parser.error(f'Cannot read project memory: {exc}')
+    sys.exit(0)
 if not (root / models[args.model]['model']).is_file():
     parser.error(f'{args.model} is not downloaded yet. Check {root}/status.sh')
 exe = root / '.aider-env/bin/aider'
@@ -45,8 +64,11 @@ env.update(OPENAI_API_BASE='http://127.0.0.1:8080/v1', OPENAI_API_KEY='local',
            LITELLM_LOCAL_MODEL_COST_MAP='True', LITELLM_TELEMETRY='False',
            TIKTOKEN_CACHE_DIR=str(root/'.cache/tiktoken'), DO_NOT_TRACK='1')
 env.pop('LOCAL_AIDER_PROJECT', None)
+env.pop('LOCAL_AIDER_MEMORY', None)
 if args.project is not None:
     env['LOCAL_AIDER_PROJECT'] = str(project)
+    if not args.no_memory:
+        env['LOCAL_AIDER_MEMORY'] = str(history)
 model = 'openai/' + args.model
 opts = [str(exe.with_name('python')), '-I', str(root/'local_aider.py'), '--model', model, '--weak-model', model,
         '--openai-api-base', env['OPENAI_API_BASE'],
@@ -55,7 +77,6 @@ opts = [str(exe.with_name('python')), '-I', str(root/'local_aider.py'), '--model
         '--no-gitignore', '--no-auto-lint', '--no-detect-urls', '--map-tokens', '1024',
         '--edit-format', 'ask' if args.ask else 'diff', '--chat-language', 'Persian',
         '--timeout', '600', '--read', str(root/'agents/code.md')]
-history = root/'.cache/ai-history'/hashlib.sha256(os.fsencode(Path.cwd())).hexdigest()
 history.mkdir(mode=0o700, parents=True, exist_ok=True)
 opts += ['--chat-history-file', str(history/'chat.md'), '--input-history-file', str(history/'input')]
 git_root = subprocess.run(['git','rev-parse','--show-toplevel'], capture_output=True, text=True)

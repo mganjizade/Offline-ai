@@ -5,8 +5,8 @@ for f in *.sh; do bash -n "$f"; done
 python3 - <<'PY'
 import configparser, json, pathlib, re, subprocess
 P = pathlib.Path
-for f in ['ask','ai','install.py','local_aider.py']:
-    compile(P(f).read_text(), f, 'exec')
+for f in ['ask','ai',*P('.').glob('*.py')]:
+    compile(P(f).read_text(), str(f), 'exec')
 rows=json.loads(P('downloads.json').read_text())
 cfg=configparser.ConfigParser(interpolation=None)
 cfg.read('models.ini')
@@ -27,6 +27,6 @@ if P('.git').exists():
         assert P(name).stat().st_size < 1_000_000,name
 print('Source checks passed')
 PY
-python3 test_project_review.py >/dev/null
+python3 -m unittest test_project_review test_project_memory >/dev/null
 ./ai --help >/dev/null
 ./ask --help >/dev/null

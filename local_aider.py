@@ -22,8 +22,14 @@ app.generate_search_path_list = lambda name, git_root, explicit: [explicit] if e
 if os.environ.get("LOCAL_AIDER_PROJECT"):
     from pathlib import Path
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from project_review import enable
-    enable(Path(os.environ["LOCAL_AIDER_PROJECT"]))
+    import project_review
+    project = Path(os.environ["LOCAL_AIDER_PROJECT"])
+    record = None
+    if os.environ.get("LOCAL_AIDER_MEMORY"):
+        import project_memory
+        record = project_memory.enable(project_memory.Memory(
+            project, Path(os.environ["LOCAL_AIDER_MEMORY"])))
+    project_review.enable(project, record)
     if "--no-git" in sys.argv:
         app.get_git_root = lambda: None
 raise SystemExit(app.main())
