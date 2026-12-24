@@ -84,7 +84,9 @@ def server(args, make):
                     elif not active.get("token") or data.get("token") != active["token"]:
                         return self.send_error(409)
                     else:
-                        active.update(token=None, yes=data.get("yes") is True)
+                        if type(data.get("yes")) is not bool:
+                            return self.send_error(400)
+                        active.update(token=None, yes=data["yes"])
                     active["ready"].set()
                 self.start("application/json")
                 self.wfile.write(b"{}")
@@ -123,7 +125,10 @@ def server(args, make):
                     active.update(token=token, yes=False)
                 emit("approval", dict(token=token, tool=kind, preview=value))
                 if not active["ready"].wait(180):
-                    raise Cancelled()
+                    with guard:
+                        if active["token"] == token:
+                            active["token"] = None
+                            raise PermissionError("مهلت سه‌دقیقه‌ای تأیید تمام شد. درخواست اجرا نشد.")
                 if active["cancel"]:
                     raise Cancelled()
                 return active["yes"]

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import project_search as rag
 import project_dates
+from project_harness import SDR_HARDWARE, hardware_catalog
 from project_memory import brief
 from project_work import Work
 
@@ -197,6 +198,21 @@ REVIEW = """Independently audit the draft against the question and tool results.
 List specific unsupported claims, citation or unit errors, omissions and conflicts. Output OK alone if sound."""
 
 
+def catalog_intent(question, history):
+    if hardware_catalog(question):
+        return True
+    # Short replies can complete the immediately preceding product question.
+    radio = re.fullmatch(
+        r"(?:رادیو(?:ی)?(?: نرم افزاری)? sdr|sdr رادیو|رادیو|رادیوی نرم افزاری|sdr radio|software defined radio)",
+        re.sub(r"[\s‌؟?!،.]+", " ", question.casefold()).strip(),
+    )
+    if not radio:
+        return False
+    if "sdr" in question.casefold():
+        return True
+    return bool(history and hardware_catalog(history[-1].get("question", "")))
+
+
 class Cancelled(Exception):
     pass
 
@@ -239,8 +255,10 @@ class Agent:
         self.previous = []
         self.seen = set()
         self.blocked = set()
+        self.catalog = False
         self.checklist = ""
         self.web_count = 0
+        self.grants = []
         self.read_files = set()
 
     def register(self, name, description, run, permission=""):
@@ -255,7 +273,11 @@ class Agent:
     def permit(self, kind, preview):
         if kind in self.blocked or not self.confirm(kind, preview):
             self.blocked.add(kind)
+            if kind == "web":
+                raise PermissionError("این جست‌وجو تأیید نشد. عبارت به سرویس ارسال نشد.")
             raise PermissionError("درخواست رد شد و اجرا نشد.")
+        self.grants.append(kind)
+        self.emit("approved", kind + " — تأیید ثبت شد.")
 
     def act(self, name, arg):
         self.work.guard()
@@ -298,6 +320,13 @@ class Agent:
             today=str(date.today()),
             history=history,
             request=question,
+            **(
+                {
+                    "topic": "SDR = Software Defined Radio. List a few hardware model names briefly in Persian. Do not assume a shopping request."
+                }
+                if self.catalog
+                else {}
+            ),
             checklist=self.checklist,
             observations=observations[::-1],
             sources=[clip(r["text"], 1100) for r in self.sources[-8:]],
@@ -336,6 +365,9 @@ class Agent:
         elif self.discover:
             self.discover()
             self.discover = None
+        self.catalog = (
+            catalog_intent(question, history) and "web" in self.tools and "web" not in self.blocked
+        )
         forced = question.split(maxsplit=1)
         direct = forced[0].removeprefix("/")
         final = None
@@ -350,7 +382,9 @@ class Agent:
         for i in range(self.steps):
             action = {}
             try:
-                if i == 0 and question.startswith("/") and direct in self.tools:
+                if i == 0 and self.catalog:
+                    action = {"action": "web", "input": SDR_HARDWARE}
+                elif i == 0 and question.startswith("/") and direct in self.tools:
                     action = {"action": direct, "input": forced[1] if len(forced) > 1 else ""}
                 else:
                     action = self.decide(self.context(question, history))
@@ -377,6 +411,13 @@ class Agent:
             except Exception as exc:
                 detail = clip(str(exc), 400)
                 if isinstance(exc, PermissionError):
+                    if self.records and not self.records[-1]["success"] and self.grants:
+                        detail = (
+                            "خطای مرحلهٔ قبلی پس از تأیید شما: "
+                            + self.records[-1]["output"]
+                            + "\n"
+                            + detail
+                        )
                     self.emit("denied", detail)
                     if not any(r["success"] for r in self.records):
                         final = detail
@@ -389,6 +430,9 @@ class Agent:
                     success=False,
                 )
                 self.records.append(record)
+                if self.catalog and i == 0 and self.grants:
+                    final = "اجازهٔ جست‌وجو ثبت شد اما دریافت نتایج کامل نشد. " + detail
+                    break
                 if i == 0 and question.startswith("/") and direct in self.tools:
                     final = detail
                     break
@@ -402,6 +446,8 @@ class Agent:
                     break
                 continue
             self.records.append(record)
+            if self.catalog and name.startswith("web"):
+                break
             if (
                 i == 0
                 and question.startswith("/")
@@ -425,6 +471,11 @@ class Agent:
                 break
         context = self.context(question, history)
         if not final:
+            if self.catalog and self.records and self.records[-1]["success"]:
+                context["history"] = []
+                context["request"] = (
+                    "چند مدل رادیوی نرم‌افزاری SDR از همین منابع نام ببر. فقط نام مدل و شمارهٔ منبع را بنویس. نیازی به سؤال بیشتر نیست."
+                )
             self.emit("write", "تنظیم پاسخ با شواهد")
             if self.team:
                 findings = []

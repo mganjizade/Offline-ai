@@ -44,19 +44,21 @@ summary{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere;direction
 <div class="compose"><textarea rows="2" id="question" placeholder="سؤالت رو بنویس یا با / ابزار انتخاب کن…" aria-label="درخواست"></textarea>
 <footer><small>Shift + Enter برای خط جدید</small><div class="row"><button id="stop" hidden>توقف</button><button class="primary" id="send">ارسال ↑</button></div></footer></div>
 </section></main>
-<dialog id="permit"><b id="permission"></b><pre id="preview"></pre><div class="row"><button id="deny" autofocus>لغو</button><button id="accept" class="primary">تأیید همین درخواست</button></div></dialog>
+<dialog id="permit"><b id="permission" tabindex="-1" autofocus></b><pre id="preview"></pre><small id="decisionStatus" role="status"></small><div class="row"><button id="deny">لغو</button><button id="accept" class="primary">تأیید همین درخواست</button></div></dialog>
 <script>
 const $=id=>document.getElementById(id);
 function add(parent,tag,text,cls=""){const el=document.createElement(tag);el.className=cls;el.textContent=text;parent.append(el);return el}
 const post=async(path,data={})=>{const r=await fetch("/"+path,{method:"POST",headers:{"X-AI2":"1","Content-Type":"application/json"},body:JSON.stringify(data)});if(!r.ok)throw Error(r.status===409?"درخواست دیگری در جریان است.":"درخواست معتبر نیست یا سرور در دسترس نیست.");return r};
 let run,approval,busy=false;
-const labels={denied:"لغو",skip:"تکراری",specialist:"تحلیل مستقل",plan:"برنامه",tool:"انتخاب ابزار",result:"نتیجه",error:"خطای ابزار",verify:"بازبینی",write:"پاسخ",memory:"حافظه",revision:"اصلاح",start:"شروع",source:"منبع"};
+const labels={approved:"تأیید",denied:"لغو",skip:"تکراری",specialist:"تحلیل مستقل",plan:"برنامه",tool:"انتخاب ابزار",result:"نتیجه",error:"خطای ابزار",verify:"بازبینی",write:"پاسخ",memory:"حافظه",revision:"اصلاح",start:"شروع",source:"منبع"};
 function display({kind,value,run:id}){
 run=id;
 if(kind==="approval"){
+ $("decisionStatus").textContent="";$("accept").disabled=$("deny").disabled=false;
  approval={run,token:value.token};$("permission").textContent="اجازه برای "+value.tool;
- $("preview").textContent=value.preview;$("permit").showModal();$("deny").focus();return
+ $("preview").textContent=value.preview;$("permit").showModal();$("permission").focus();return
 }
+if(approval && ["approved","denied","result","error"].includes(kind)){approval=null;$("permit").close()}
 if(kind==="answer"||kind==="failure"){add($("chat"),"article",value,kind==="failure"?"danger":"");$("chat").scrollTop=$("chat").scrollHeight;$("state").textContent=kind==="answer"?"پایان":"خطا";return}
 if(kind==="source"){
  const u=new URL(value.url);if(["https:","http:"].includes(u.protocol)){const a=add($("links"),"a","["+value.id+"] "+value.title);a.href=u.href;a.target="_blank";a.rel="noopener noreferrer"}
@@ -76,8 +78,24 @@ async function submit(q){
  }catch(e){$("state").textContent=e.message}
  finally{busy=false;run=null;approval=null;$("permit").close();$("stop").hidden=true;for(const el of document.querySelectorAll("aside input,aside button,select,#send"))el.disabled=false;$("question").focus()}
 }
-async function decide(yes){if(!approval)return;const item=approval;approval=null;$("permit").close();try{await post("decision",{...item,yes})}catch(e){$("state").textContent=e.message}}
-$("permit").oncancel=()=>decide(false);$("accept").onclick=()=>decide(true);$("deny").onclick=()=>decide(false);
+async function decide(yes){
+ const item=approval;
+ if(!item||item.pending)return;
+ item.pending=true;
+ $("accept").disabled=$("deny").disabled=true;
+ $("decisionStatus").textContent="در انتظار ثبت انتخاب روی سرور…";
+ try {
+   await post("decision",{run:item.run,token:item.token,yes});
+   if(approval===item){approval=null;$("permit").close()}
+ } catch(e) {
+   if(approval!==item)return;
+   item.pending=false;
+   $("accept").disabled=$("deny").disabled=false;
+   $("decisionStatus").textContent="وضعیت ثبت مشخص نشد. دوباره امتحان کنید. "+e.message;
+ }
+}
+$("permit").oncancel=e=>{e.preventDefault();decide(false)};
+$("accept").onclick=()=>decide(true);$("deny").onclick=()=>decide(false);
 $("stop").onclick=async()=>{if(run){await post("cancel",{run});$("state").textContent="توقف پس از پایان مرحلهٔ جاری"}};
 $("send").onclick=()=>submit($("question").value);
 $("question").onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();$("send").click()}};

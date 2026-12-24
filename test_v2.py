@@ -308,3 +308,39 @@ for line in sys.stdin:
             with self.assertRaises(ValueError):
                 a.act("web", "4")
             self.assertEqual(send.call_count, 3)
+
+    def test_radio_lookup_and_short_clarification(self):
+        for question in ("چند مدل sdr بران پیدا کن", "رادیو sdr", "چند مدل SDR برام پیدا کن"):
+            self.confirm.reset_mock()
+            agent = self.make("HackRF One [S1]", verify=False, memory=False)
+            with patch.object(
+                t.web, "fetch", return_value=[["https://example.org", "SDR", "HackRF One"]]
+            ) as send:
+                self.assertIn("HackRF", agent.run(question))
+                send.assert_called_once_with(t.web.SDR_HARDWARE, t.net.default_engine())
+                self.confirm.assert_called_once()
+                self.assertIn("Software Defined Radio", self.confirm.call_args.args[1])
+                self.assertIn("approved", [name for name, _ in self.events])
+                agent.model.assert_called_once()
+        self.assertFalse(v.catalog_intent("SDR در فروش", []))
+        self.assertFalse(v.catalog_intent("رادیو", []))
+        self.assertTrue(v.catalog_intent("رادیو", [{"question": "چند مدل sdr بران پیدا کن"}]))
+
+    def test_granted_then_failed_is_not_denial(self):
+        a = self.make(verify=False)
+        with patch.object(t.web, "fetch", side_effect=t.web.SearchError("HTTP 403")) as send:
+            answer = a.run("چند مدل sdr بران پیدا کن")
+            self.assertIn("HTTP 403", answer)
+            self.assertIn("ثبت شد", answer)
+            self.assertNotIn("رد شد", answer)
+            self.confirm.assert_called_once()
+            send.assert_called_once()
+
+    def test_radio_denied_and_offline(self):
+        self.confirm.return_value = False
+        with patch.object(t.web, "fetch") as send:
+            a = self.make(step("finish"), "offline", verify=False)
+            self.assertIn("ارسال نشد", a.run("چند مدل SDR بران پیدا کن"))
+            self.assertEqual(a.run("چند مدل SDR بدون اینترنت"), "offline")
+            self.confirm.assert_called_once()
+            send.assert_not_called()
