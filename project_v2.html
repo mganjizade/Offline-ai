@@ -109,23 +109,44 @@ dialog::backdrop{background:#0005}dialog h2{margin:0;font-size:18px}#permit{widt
 <dialog id="prefs"><div class="row between"><h2>تنظیمات گفتگو</h2><button onclick="$('prefs').close()">بستن</button></div>
 <label class="setting">شناسهٔ گفتگو<input id="thread" dir="ltr" maxlength="60"></label>
 <label class="setting">حافظهٔ محلی این پروژه<input id="memory" type="checkbox"></label>
+<label class="setting">فقط ابزارهای آفلاین<input id="offline" type="checkbox"></label>
 <label class="setting">بازبینی پاسخ<input id="verify" type="checkbox"></label>
 <label class="setting">تحلیل چندنقشی<input id="team" type="checkbox"></label>
+<div class="setting"><button id="continue">یادداشت و کارهای ناتمام</button></div>
 <div class="setting"><button id="history">نمایش حافظه</button><button id="clear" class="danger">حذف حافظهٔ این گفتگو</button></div></dialog>
+<dialog id="continuity">
+<div class="row between"><h2>حافظهٔ گفتگو</h2><button onclick="$('continuity').close()">بستن</button></div>
+<p class="muted">تصمیم‌ها و قدم بعدی رو برای همین گفتگو بنویس.</p>
+<textarea id="note" rows="4" dir="auto" style="border:1px solid var(--edge);border-radius:12px;padding:10px" maxlength="2000"></textarea>
+<button id="saveNote" class="primary">ثبت یادداشت</button>
+<h3>اجراهای ناتمام</h3><div id="pending"></div></dialog>
 <dialog id="palette"><h2>ابزارها</h2><p class="muted">درخواستت رو بعد از دستور بنویس. برای جستجوی اینترنتی ازت اجازه می‌گیریم.</p>
+<button data-p="/runs">کارهای ناتمام <kbd>/runs</kbd></button>
+<button data-p="/resume">ادامهٔ کار قبلی <kbd>/resume</kbd></button>
+<button data-p="/note ">یادداشت ماندگار <kbd>/note</kbd></button>
+<button data-p="/ocr ">خواندن متن تصویر <kbd>/ocr</kbd></button>
+<button data-p="/symbols ">تعریف و ارجاع‌ها <kbd>/symbols</kbd></button>
+<button data-p="/lsp ">تحلیل پایتون <kbd>/lsp</kbd></button>
 <button data-p="/web ">جستجوی وب <kbd>/web</kbd></button>
 <button data-p="/calculate ">ماشین حساب <kbd>/calculate</kbd></button>
 <button data-p="/search ">جستجو در کد پروژه</button>
-<button data-p="/git diff">بررسی تغییرات Git</button><button onclick="$('palette').close()">بستن</button></dialog>
+<button data-p="/git diff">بررسی تغییرات Git</button><details><summary>همهٔ ابزارهای داخلی</summary><div id="registry" dir="ltr"></div></details><button onclick="$('palette').close()">بستن</button></dialog>
 <dialog id="permit"><h2 id="permission" tabindex="-1"></h2><pre id="preview"></pre><p id="decisionStatus" role="status"></p><div class="row between"><button id="deny">رد درخواست</button><button class="primary" id="accept">تأیید همین درخواست</button></div></dialog>
 <script>
 const $=id=>document.getElementById(id);
 function add(parent,tag,text,cls=""){const el=document.createElement(tag);el.className=cls;el.textContent=text;parent.append(el);return el}
 const post=async(path,data={})=>{const r=await fetch("/"+path,{method:"POST",headers:{"X-AI2":"1","Content-Type":"application/json"},body:JSON.stringify(data)});if(!r.ok)throw Error(r.status===409?"درخواست دیگری در جریان است.":"درخواست معتبر نیست یا سرور در دسترس نیست.");return r};
-let run,approval,busy=false;
-const labels={approved:"تأیید",denied:"لغو",skip:"تکراری",specialist:"تحلیل مستقل",plan:"برنامه",tool:"انتخاب ابزار",result:"نتیجه",error:"خطای ابزار",verify:"بازبینی",write:"پاسخ",memory:"حافظه",revision:"اصلاح",start:"شروع",source:"منبع"};
+let run,approval,busy=false,partial;
+const labels={diff:"تغییرات پیشنهادی",test:"آزمون",approved:"تأیید",denied:"لغو",skip:"تکراری",specialist:"تحلیل مستقل",plan:"برنامه",tool:"انتخاب ابزار",result:"نتیجه",error:"خطای ابزار",verify:"بازبینی",write:"پاسخ",memory:"حافظه",revision:"اصلاح",start:"شروع",source:"منبع"};
 function display({kind,value,run:id}){
 run=id;
+if(kind==="start")sessionStorage.activeRun=JSON.stringify({run,thread:$("thread").value,model:value,memory:$("memory").checked});
+if(kind==="delta"){
+ if(!partial)partial=add($("messages"),"article","","reply");
+ partial.append(value);$("chat").scrollTop=$("chat").scrollHeight;return
+}
+if(["answer","failure","revision"].includes(kind)){partial?.remove();partial=null}
+
 if(kind==="approval"){
  $("decisionStatus").textContent="";$("accept").disabled=$("deny").disabled=false;
  approval={run,token:value.token};$("permission").textContent="اجازه برای "+value.tool;
@@ -133,13 +154,17 @@ if(kind==="approval"){
 }
 if(approval && ["approved","denied","result","error"].includes(kind)){approval=null;$("permit").close()}
 if(kind==="answer"||kind==="failure"){reply(value,kind==="failure");$("chat").scrollTop=$("chat").scrollHeight;$("state").textContent=kind==="answer"?"":"خطا";return}
+if(kind==="diff"||kind==="test"){
+ const el=add($("events"),"details","");el.open=true;$("trace").open=true;
+ add(el,"summary",labels[kind]);add(el,"pre",value);return
+}
 if(kind==="source"){
- const u=new URL(value.url);if(["https:","http:"].includes(u.protocol)){const a=add($("links"),"a","["+value.id+"] "+value.title);a.href=u.href;a.target="_blank";a.rel="noopener noreferrer"}
+ const u=new URL(value.url);if(["https:","http:"].includes(u.protocol)){const a=add($("links"),"a","["+value.id+"] "+value.title);a.title=value.retrieved||"";a.href=u.href;a.target="_blank";a.rel="noopener noreferrer"}
  value=value.text;
 }
 const el=add($("events"),"details","");add(el,"summary",(labels[kind]||kind)+" · "+value.slice(0,50));add(el,"pre",value);$("state").textContent=(labels[kind]||kind)+" · "+value.slice(0,65);
 }
-async function submit(q){
+async function submit(q,attach=null){
  if(busy||!q.trim()||!$("model").value)return;
  busy=true;run=null;$("main").classList.remove("empty");
  if(web&&!q.trimStart().startsWith("/"))q="/web "+q;
@@ -151,11 +176,12 @@ async function submit(q){
  for(const el of document.querySelectorAll("#threads button,#new,#settings,select,#send,#search,#tools"))el.disabled=true;
  $("stop").hidden=false;$("state").textContent="در حال آماده‌سازی…";
  try{
- const r=await post("run",{question:q,model:$("model").value,thread:$("thread").value,memory:$("memory").checked,verify:$("verify").checked,team:$("team").checked});
+ const r=attach?await post("attach",{run:attach}):await post("run",{offline:$("offline").checked,question:q,model:$("model").value,thread:$("thread").value,memory:$("memory").checked,verify:$("verify").checked,team:$("team").checked});
  const reader=r.body.pipeThrough(new TextDecoderStream()).getReader();let buf="";
  while(true){const {done,value}=await reader.read();if(done)break;buf+=value;const lines=buf.split("\n");buf=lines.pop();for(const line of lines)display(JSON.parse(line))}
- }catch(e){$("state").textContent=e.message}
- finally{busy=false;run=null;approval=null;$("permit").close();$("stop").hidden=true;for(const el of document.querySelectorAll("#threads button,#new,#settings,select,#send,#search,#tools"))el.disabled=false;refresh();$("question").focus()}
+ delete sessionStorage.activeRun
+ }catch(e){$("state").textContent=e.message;if(attach)delete sessionStorage.activeRun}
+ finally{busy=false;partial=null;run=null;approval=null;$("permit").close();$("stop").hidden=true;for(const el of document.querySelectorAll("#threads button,#new,#settings,select,#send,#search,#tools"))el.disabled=false;$("search").disabled=$("offline").checked;refresh();$("question").focus()}
 }
 async function decide(yes){
  const item=approval;
@@ -235,7 +261,23 @@ $("thread").onchange=()=>{
  if(/^[\p{L}\p{N}_ -]{1,60}$/u.test(id))openThread(id);
  else $("thread").value=$("thread").defaultValue
 };
-$("memory").onchange=refresh;
+$("memory").onchange=()=>{for(const id of ["continue","history","clear"])$(id).disabled=!$("memory").checked;refresh()};
+$("continue").onclick=async()=>{
+ if(!$("memory").checked)return;
+ $("prefs").close();closeRail();
+ try{
+ const c=await (await post("continuity",{thread:$("thread").value})).json();
+ $("note").value=c.note;$("pending").replaceChildren();
+ if(!c.runs.length)add($("pending"),"p","کار ناتمامی وجود ندارد.","muted");
+ for(const item of c.runs){
+   const b=add($("pending"),"button",item.goal+" · "+item.phase+" · "+item.step);
+   b.disabled=["denied","uncertain","executing"].includes(item.phase);
+   b.onclick=()=>{$("continuity").close();submit("/resume "+item.id)}
+ }
+ $("continuity").showModal()
+ }catch(e){$("state").textContent=e.message}
+};
+$("saveNote").onclick=()=>{$("continuity").close();submit("/note "+($("note").value.trim()||"-"))};
 $("settings").onclick=()=>$("prefs").showModal();
 $("tools").onclick=()=>$("palette").showModal();
 $("search").onclick=()=>{web=!web;$("search").classList.toggle("on",web);$("question").focus()};
@@ -249,12 +291,26 @@ document.documentElement.classList.toggle("dark",localStorage.theme==="dark");
 $("theme").onclick=()=>{localStorage.theme=document.documentElement.classList.toggle("dark")?"dark":"light"};
 const names={general:"Qwen3 8B",code:"Qwen2.5 Coder 14B",nemotron:"Nemotron 4B","general-uncensored":"Qwen3 8B · Abliterated","code-uncensored":"Coder 14B · Abliterated"};
 post("config").then(r=>r.json()).then(c=>{
+ for(const tool of c.tools||[]){
+   const b=add($("registry"),"button","/"+tool.name+" · "+tool.description,"muted");
+   b.style.textAlign="left";
+   b.onclick=()=>{$("palette").close();$("question").value="/"+tool.name+" ";$("question").focus()}
+ }
  for(const n of c.models)add($("model"),"option",names[n]||n).value=n;
  $("model").value=c.model;$("engine").textContent=c.engine==="ollama"?"Ollama · Local":"llama.cpp · Local";
  $("root").title=c.root;$("root").textContent=c.root.split("/").pop();
  enabled=$("memory").checked=c.memory;$("memory").disabled=!enabled;
  $("team").checked=c.team;$("team").disabled=c.team;$("verify").checked=c.verify;
- $("send").disabled=false;openThread(c.thread);refresh()
+ $("offline").checked=c.offline||localStorage.offline==="true";$("offline").disabled=c.offline;
+ $("offline").onchange=()=>{localStorage.offline=String($("offline").checked);$("search").disabled=$("offline").checked;if($("offline").checked){web=false;$("search").classList.remove("on")}};
+ $("search").disabled=$("offline").checked;
+ $("send").disabled=false;
+ const last=JSON.parse(sessionStorage.activeRun||"null");
+ if(last&&c.models.includes(last.model)){
+   $("memory").checked=enabled&&last.memory;$("model").value=last.model;openThread(last.thread,false);
+   submit("اتصال دوباره به اجرای قبلی",last.run)
+ }else openThread(c.thread);
+ $("memory").onchange()
 }).catch(e=>$("state").textContent=e.message);
 </script>
 </body></html>

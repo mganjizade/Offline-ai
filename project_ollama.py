@@ -130,7 +130,28 @@ def import_models(models):
     return installed()
 
 
-def complete(data):
+def stream_chat(payload, emit):
+    payload["stream"] = True
+    parts = []
+    with closing(http.client.HTTPConnection("127.0.0.1", 11434, timeout=420)) as conn:
+        conn.request("POST", "/api/chat", json.dumps(payload), {"Content-Type": "application/json"})
+        response = conn.getresponse()
+        if response.status != 200:
+            raise ValueError(f"Ollama HTTP {response.status}")
+        for line in response:
+            row = json.loads(line)
+            if row.get("error"):
+                raise ValueError(str(row["error"])[:200])
+            token = row.get("message", {}).get("content", "")
+            if token:
+                parts.append(token)
+                emit("delta", token)
+            if row.get("done"):
+                return {"message": {"content": "".join(parts)}}
+    raise ValueError("Incomplete Ollama response")
+
+
+def complete(data, emit=None):
     payload = dict(
         model=ALIASES[data["model"]],
         messages=data["messages"],
@@ -143,7 +164,7 @@ def complete(data):
         payload["think"] = False
     if "response_format" in data:
         payload["format"] = data["response_format"]["schema"]
-    result = api("chat", payload)
+    result = stream_chat(payload, emit) if emit else api("chat", payload)
     answer = result["message"]["content"].strip()
     if not answer:
         raise ValueError("Ollama returned no text")

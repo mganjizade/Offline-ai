@@ -81,7 +81,7 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(self.confirm.call_count, 2)
             self.assertEqual(send.call_count, 2)
             self.assertNotIn("[S9]", answer)
-            b = self.make(step("finish"), "follow-up [S1]", verify=False)
+            b = self.make("follow-up [S1]", verify=False)
             b.run("خب چیا هستن")
             self.assertEqual(send.call_count, 2)
             self.assertEqual(len(b.sources), 2)
@@ -163,7 +163,7 @@ class AgentTests(unittest.TestCase):
         )
 
     def test_no_invented_reference(self):
-        a = self.make(step("finish"), "Hello [S1]")
+        a = self.make("Hello [S1]")
         self.assertEqual(a.run("hello"), "Hello")
 
     def test_direct_and_history(self):
@@ -390,3 +390,193 @@ for line in sys.stdin:
             self.assertEqual(a.run("چند مدل SDR بدون اینترنت"), "offline")
             self.confirm.assert_called_once()
             send.assert_not_called()
+
+    def test_resume_after_observation(self):
+        import project_v2_runs as runs
+
+        a = self.make(step("calculate", "12*5"), verify=False, steps=2)
+
+        def interrupt(kind, value):
+            if kind == "result":
+                raise BrokenPipeError()
+
+        a.emit = interrupt
+        with self.assertRaises(BrokenPipeError):
+            a.run("math")
+        pending = runs.listing(a.memory)
+        self.assertEqual(pending[0]["step"], 1)
+        b = self.make(step("calculate", "12*5"), "60", verify=False)
+        with patch.object(t, "calculate") as calc:
+            self.assertEqual(b.run("/resume " + pending[0]["id"]), "60")
+            calc.assert_not_called()
+        self.assertFalse(runs.listing(a.memory))
+        with self.assertRaises(ValueError):
+            b.run("/resume")
+
+    def test_uncertain_never_replayed(self):
+        a = self.make()
+        with patch.object(t.sandbox, "run", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                a.run("/terminal test")
+        with self.assertRaisesRegex(ValueError, "تکرار"):
+            self.make().run("/resume")
+        self.confirm.assert_called_once()
+
+    def test_resume_requires_fresh_consent(self):
+        a = self.make()
+        a.confirm = Mock(side_effect=KeyboardInterrupt)
+        with self.assertRaises(KeyboardInterrupt):
+            a.run("/terminal test")
+        self.confirm.return_value = False
+        with patch.object(t.sandbox, "run") as call:
+            self.assertIn("رد", self.make().run("/resume"))
+            self.confirm.assert_called_once()
+            call.assert_not_called()
+
+    def test_cancel_no_replay(self):
+        import project_v2_runs as runs
+
+        a = self.make()
+        a.confirm = Mock(side_effect=v.Cancelled)
+        with self.assertRaises(v.Cancelled):
+            a.run("/terminal test")
+        self.assertEqual(runs.listing(a.memory), [])
+
+    def test_single_repair(self):
+        a = self.make({"unexpected": 1}, step("finish"), "answer", verify=False)
+        self.assertEqual(a.run("query"), "answer")
+        self.assertEqual(a.model.call_count, 3)
+        self.assertIn("repair", a.model.call_args_list[1].args[1])
+
+    def test_offline_policy(self):
+        a = self.make(offline=True)
+        a.discover = Mock()
+        for q in (
+            "/calendar google tomorrow",
+            "/web fixture",
+            "/browse https://example.com",
+            "/web_google fixture",
+        ):
+            self.assertIn("آفلاین" if q.startswith("/calendar") else "غیرفعال", a.run(q))
+        a.discover.assert_not_called()
+        self.confirm.assert_not_called()
+
+    def test_notes_and_stale_evidence(self):
+        a = self.make()
+        self.assertEqual(a.run("/note use python"), "use python")
+        self.assertNotIn("python", self.make(thread="new").run("/note"))
+        f = self.root / "file.py"
+        f.write_text("flag = 1")
+        self.assertIn("flag = 1", a.run("/search flag"))
+        a.memory.save("q", "old answer", [], a.files)
+        self.assertIn("old answer", str(a.memory.recall("q")))
+        f.write_text("flag = 2")
+        self.assertNotIn("old answer", str(a.memory.recall("q")))
+        self.assertIn("flag = 2", a.run("/search flag"))
+        f.unlink()
+        self.assertNotIn("flag = 2", a.run("/search flag"))
+        a.memory.clear()
+        self.assertFalse(a.memory.note())
+
+    def test_patch_rejected_or_failed(self):
+        f = self.root / "file.py"
+        f.write_text("x=1")
+        q = "/patch " + json.dumps(
+            dict(changes=[dict(path="file.py", old="x=1", new="x=2")], test="check")
+        )
+        with patch.object(t.sandbox, "run", side_effect=[(1, "baseline"), (1, "still fails")]):
+            self.assertIn("Tests failed", self.make().run(q))
+        self.assertEqual(f.read_text(), "x=1")
+        self.confirm.side_effect = [True, False]
+        with patch.object(t.sandbox, "run", side_effect=[(1, "baseline"), (0, "ok")]):
+            self.assertIn("رد", self.make().run(q))
+        self.assertEqual(f.read_text(), "x=1")
+
+    def test_patch_and_undo(self):
+        f = self.root / "file.py"
+        f.write_text("user=True\nx=1")
+        q = "/patch " + json.dumps(
+            dict(
+                changes=[
+                    dict(path="file.py", old="x=1", new="x=2"),
+                    dict(path="new.py", old="", new="y=3"),
+                ],
+                test="check",
+            )
+        )
+        with patch.object(t.sandbox, "run", side_effect=[(1, "baseline"), (0, "ok")]):
+            self.assertIn("Applied", self.make().run(q))
+        self.assertEqual(self.confirm.call_count, 2)
+        self.assertIn("baseline exit 1", (self.root / ".ai/CHANGES.md").read_text())
+        self.make().run("/rollback")
+        self.assertEqual(f.read_text(), "user=True\nx=1")
+        self.assertFalse((self.root / "new.py").exists())
+
+    def test_source_filter_and_sensitive_query(self):
+        from project_v2_research import order
+
+        rows = [
+            ["https://a.org", "Access denied", "captcha required"],
+            ["https://b.org", "Example camera", "camera Z41"],
+            ["https://b.org", "duplicate", "copy"],
+        ]
+        self.assertEqual(len(list(order(rows, "camera Z41"))), 1)
+        with patch.object(t.web, "fetch") as send:
+            self.assertIn("Public query", self.make().run("/web secret=something"))
+            send.assert_not_called()
+
+    def test_solar_calendar(self):
+        with patch.object(t.subprocess, "run", wraps=subprocess.run) as call:
+            self.confirm.return_value = False
+            with self.assertRaises(PermissionError):
+                self.make().act("calendar", "local ۱۴۰۰-۰۱-۰۱")
+            self.assertIn("2021-03-21", self.confirm.call_args.args[1])
+            self.assertFalse(any("--calendar" in str(x) for x in call.call_args_list))
+
+    def test_mcp_schema(self):
+        schema = dict(
+            type="object",
+            required=["q"],
+            properties={"q": {"type": "string"}},
+            additionalProperties=False,
+        )
+        for obj in ({}, {"q": False}, {"q": "ok", "bad": 1}):
+            with self.assertRaises(ValueError):
+                mcp.validate(obj, schema)
+        mcp.validate({"q": "ok"}, schema)
+
+    def test_workspace_and_ignored_paths(self):
+        (self.root / "AGENTS.md").write_text("run tests")
+        (self.root / ".gitignore").write_text("private.py\n")
+        (self.root / "private.py").write_text("sensitive")
+        reply = self.make().run("/workspace")
+        self.assertIn("run tests", reply)
+        self.assertNotIn("private.py", reply)
+
+    def test_source_id_reuse(self):
+        a = self.make(verify=False)
+        a.memory.save(
+            "q",
+            "summary",
+            [{"id": "S1", "text": "old", "url": "https://example.org", "title": "Title"}],
+        )
+        self.confirm.return_value = False
+        a.run("/browse S1")
+        self.assertIn("https://example.org", self.confirm.call_args.args[1])
+
+    def test_auto_model(self):
+        import project_v2_bench as bench
+
+        report = self.base / "bench.json"
+        report.write_text(
+            json.dumps([dict(model="general", engine="ollama", passed=40, total=44, p95=5)])
+        )
+        with patch.object(v, "HOME", self.base):
+            for name in ("general", "code"):
+                f = self.base / v.MODELS[name]["model"]
+                f.parent.mkdir(exist_ok=True)
+                f.touch()
+            self.assertEqual(
+                bench.recommend(["code", "general", "code-uncensored"], "ollama", report, 8192),
+                "general",
+            )

@@ -22,7 +22,7 @@ def stage(root, target):
         dest.chmod(0o700 if os.access(src, os.X_OK) else 0o600)
 
 
-def run(root, command, timeout=180):
+def run(root, command, timeout=180, *, tools=None, limits=False):
     if not Path("/usr/bin/bwrap").is_file():
         raise ValueError("Install bubblewrap first. Command was not run.")
     with tempfile.TemporaryDirectory(prefix="ai-build-", dir="/tmp") as tmp:
@@ -67,7 +67,40 @@ def run(root, command, timeout=180):
         for item in ("/etc/ld.so.cache", "/etc/alternatives", "/etc/localtime"):
             if Path(item).exists():
                 args.extend(["--ro-bind", item, item])
-        args.extend(["--", "/bin/sh", "-c", command])
+        if tools:
+            if not tools.is_dir():
+                raise ValueError("Run setup-v2-tools.sh")
+            args.extend(
+                [
+                    "--ro-bind",
+                    str(tools),
+                    "/opt/tools",
+                    "--setenv",
+                    "PATH",
+                    "/opt/tools/bin:/usr/bin:/bin",
+                    "--setenv",
+                    "LD_LIBRARY_PATH",
+                    "/opt/tools/lib/x86_64-linux-gnu",
+                    "--setenv",
+                    "TESSDATA_PREFIX",
+                    "/opt/tools/share/tesseract-ocr/5/tessdata",
+                    "--setenv",
+                    "PYTHONPATH",
+                    "/opt/tools/lib/python3/dist-packages",
+                ]
+            )
+        args.append("--")
+        if tools or limits:
+            args.extend(
+                [
+                    "/usr/bin/prlimit",
+                    "--as=4294967296",
+                    "--fsize=67108864",
+                    "--cpu=" + str(timeout),
+                    "--",
+                ]
+            )
+        args.extend(["/bin/sh", "-c", command])
         # Do not forward credentials or project-supplied shell startup files.
         with tempfile.TemporaryFile() as output:
             proc = subprocess.Popen(

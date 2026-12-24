@@ -9,7 +9,7 @@ stage=$(mktemp -d "$PWD/.cache/desktop/engine.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 mkdir -p "$stage"/{.cache/tiktoken,agents,examples,.aider-env}
 cp -p ai ai2 project_v2.html ask local_aider.py desktop_io.py project_*.py project_web.js models.ini downloads.json embedding.json vulkan.json \
-      setup.sh setup-ollama.sh install.py check.sh up.sh down.sh status.sh aider-requirements.txt "$stage/"
+      setup.sh setup-ollama.sh setup-v2-tools.sh install.py check.sh up.sh down.sh status.sh aider-requirements.txt "$stage/"
 cp -p agents/{code,general,qt,kernel,yocto}.md "$stage/agents/"
 cp -p examples/work.md "$stage/examples/"
 for doc in ROADMAP-FA V2-FA README AGENT-FA MODELS-FA WORKFLOW-FA TRANSFER-FA DEVELOPMENT-FA DESKTOP-FA NPU-FA; do

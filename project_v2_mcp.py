@@ -16,6 +16,91 @@ from project_v2 import dump, clip
 CONFIG = Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config") / "offline-ai/v2-mcp.json"
 
 
+def isolate(cmd):
+    # Expose system binaries and only explicitly selected read-only files.
+    args = [
+        "/usr/bin/bwrap",
+        "--unshare-all",
+        "--die-with-parent",
+        "--new-session",
+        "--cap-drop",
+        "ALL",
+        "--clearenv",
+        "--setenv",
+        "HOME",
+        "/tmp",
+        "--setenv",
+        "PATH",
+        "/usr/bin:/bin",
+        "--setenv",
+        "LANG",
+        "C.UTF-8",
+        "--ro-bind",
+        "/usr",
+        "/usr",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--tmpfs",
+        "/tmp",
+        "--chdir",
+        "/tmp",
+    ]
+    for folder in ("bin", "sbin", "lib", "lib64"):
+        if Path("/usr", folder).exists():
+            args.extend(["--symlink", "usr/" + folder, "/" + folder])
+    for arg in dict.fromkeys(cmd):
+        if not arg.startswith("/"):
+            continue
+        path = Path(arg)
+        if path.resolve().is_relative_to("/usr"):
+            continue
+        if not path.is_file() or path.is_symlink() or ".." in path.parts:
+            raise ValueError("Only ordinary files can be mounted for MCP")
+        args.extend(["--ro-bind", arg, arg])
+    return args + [
+        "--",
+        "/usr/bin/prlimit",
+        "--as=2147483648",
+        "--cpu=90",
+        "--fsize=33554432",
+        "--",
+        *cmd,
+    ]
+
+
+def validate(args, schema):
+    types = {
+        "object": (dict,),
+        "array": (list,),
+        "number": (int, float),
+        "integer": (int,),
+        "string": (str,),
+        "boolean": (bool,),
+        "null": (type(None),),
+    }
+    kind = schema.get("type")
+    if kind and not any(
+        type(args) in types.get(t, ()) for t in (kind if isinstance(kind, list) else [kind])
+    ):
+        raise ValueError("MCP argument type mismatch")
+    if "enum" in schema and args not in schema["enum"]:
+        raise ValueError("MCP enum")
+    if isinstance(args, dict):
+        if not set(schema.get("required", [])) <= args.keys():
+            raise ValueError("Missing MCP argument")
+        for k, v in args.items():
+            sub = schema.get("properties", {}).get(k, schema.get("additionalProperties", {}))
+            if sub is False:
+                raise ValueError("Unexpected MCP field")
+            if isinstance(sub, dict):
+                validate(v, sub)
+    if isinstance(args, list) and isinstance(schema.get("items"), dict):
+        for v in args:
+            validate(v, schema["items"])
+
+
 class Client:
     def __init__(self, config):
         self.config = config
@@ -44,8 +129,8 @@ class Client:
             if not isinstance(cmd, list) or not cmd or not Path(cmd[0]).is_absolute():
                 raise ValueError("Use an absolute executable and an argument array")
             self.proc = subprocess.Popen(
-                cmd,
-                cwd=Path.home(),
+                isolate(cmd),
+                cwd="/",
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
@@ -136,10 +221,11 @@ class Client:
                 return
             page = {"cursor": data["nextCursor"]}
 
-    def invoke(self, name, value):
+    def invoke(self, name, value, schema=None):
         args = json.loads(value or "{}")
         if not isinstance(args, dict):
             raise ValueError("MCP arguments must be a JSON object")
+        validate(args, schema or {})
         data = self.rpc("tools/call", dict(name=name, arguments=args))
         if "structuredContent" in data:
             return dump(data["structuredContent"])
@@ -147,7 +233,7 @@ class Client:
 
 
 def connect(a, clients, path=CONFIG):
-    if not path.exists():
+    if a.offline or not path.exists():
         return
     if path.is_symlink() or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o022:
         raise ValueError("Untrusted MCP configuration")
@@ -173,8 +259,9 @@ def connect(a, clients, path=CONFIG):
             a.register(
                 "mcp." + alias + "." + name,
                 desc,
-                lambda arg, n=name, c=client: c.invoke(n, arg),
+                lambda arg, n=name, c=client, s=t["inputSchema"]: c.invoke(n, arg, s),
                 "MCP",
             )
+            a.tools["mcp." + alias + "." + name].destination = dump(address)
             if len(a.tools) > 32:
                 raise ValueError("Too many tools. Narrow the allow list.")

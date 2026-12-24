@@ -6,14 +6,24 @@ import json
 import re
 import secrets
 import threading
+import time
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from project_v2 import Agent, Cancelled, HOME, MODELS, dump
+
+
+def tool_menu(args):
+    from project_v2_tools import install
+
+    agent = Agent(args.project, None, None, None, memory=False)
+    install(agent)
+    return agent.tools
 
 
 def server(args, make):
     lock = threading.Lock()
     guard = threading.Lock()
     active = {}
+    latest = {}
     available = getattr(
         args, "available", [m for m in MODELS.sections() if (HOME / MODELS[m]["model"]).exists()]
     )
@@ -75,11 +85,16 @@ def server(args, make):
                             thread=args.thread,
                             verify=not args.fast,
                             memory=not args.no_memory,
+                            offline=getattr(args, "offline", False),
+                            tools=[
+                                dict(name=n, effect=t.effect, description=t.description)
+                                for n, t in tool_menu(args).items()
+                            ],
                         )
                     ).encode()
                 )
                 return
-            if self.path in ("/threads", "/messages"):
+            if self.path in ("/threads", "/messages", "/continuity"):
                 thread = data.get("thread", "default")
                 if (
                     args.no_memory
@@ -89,9 +104,20 @@ def server(args, make):
                     return self.send_error(400)
                 mem = Agent(args.project, None, None, None, thread=thread).memory
                 with closing(mem.db()) as db:
-                    if self.path == "/threads":
-                        rows = db.execute("""SELECT thread,question,ts FROM turns WHERE rowid IN
-                          (SELECT max(rowid) FROM turns GROUP BY thread) ORDER BY ts DESC LIMIT 100""")
+                    if self.path == "/continuity":
+                        from project_v2_runs import listing
+
+                        result = dict(note=mem.note(), runs=listing(mem))
+                    elif self.path == "/threads":
+                        rows = db.execute("""
+                        WITH items AS (
+                          SELECT thread,question,ts FROM turns
+                          UNION ALL SELECT thread,'اجرای ناتمام',updated FROM runs
+                          UNION ALL SELECT thread,substr(body,1,70),0 FROM notes WHERE body!=''
+                        ), ranked AS (
+                          SELECT *,row_number() OVER (PARTITION BY thread ORDER BY ts DESC) AS priority FROM items
+                        )
+                        SELECT thread,question,ts FROM ranked WHERE priority=1 ORDER BY ts DESC LIMIT 100""")
                         result = [
                             dict(id=k, title=q[:70], time=t)
                             for k, q, t in rows
@@ -122,9 +148,20 @@ def server(args, make):
                 self.start("application/json")
                 self.wfile.write(b"{}")
                 return
+            if self.path == "/attach":
+                with guard:
+                    if (
+                        not latest
+                        or data.get("run") != latest["run"]
+                        or time.monotonic() > latest["expires"]
+                    ):
+                        return self.send_error(409)
+                    channel = latest["channel"]
+                return self.stream(channel)
             if self.path != "/run":
                 return self.send_error(404)
             opts = copy.copy(args)
+            opts.offline = getattr(args, "offline", False) or data.get("offline") is True
             opts.model = data.get("model")
             opts.thread = data.get("thread")
             opts.team = args.team or data.get("team") is True
@@ -143,15 +180,23 @@ def server(args, make):
             clients = []
             run = secrets.token_urlsafe(24)
 
+            channel = dict(events=[], condition=threading.Condition(), done=False)
+            with guard:
+                active.update(run=run, ready=threading.Event(), cancel=False)
+                latest.update(run=run, channel=channel, expires=float("inf"))
+
             def emit(kind, value):
                 if active["cancel"]:
                     raise Cancelled()
-                self.wfile.write((dump(dict(kind=kind, value=value, run=run)) + "\n").encode())
-                self.wfile.flush()
+                with channel["condition"]:
+                    channel["events"].append(dict(kind=kind, value=value, run=run))
+                    channel["condition"].notify_all()
 
             def confirm(kind, value):
                 token = secrets.token_urlsafe(24)
                 with guard:
+                    if active["cancel"]:
+                        raise Cancelled()
                     active["ready"].clear()
                     active.update(token=token, yes=False)
                 emit("approval", dict(token=token, tool=kind, preview=value))
@@ -164,31 +209,64 @@ def server(args, make):
                     raise Cancelled()
                 return active["yes"]
 
-            try:
-                with guard:
-                    active.update(run=run, ready=threading.Event(), cancel=False)
-                self.start("application/x-ndjson")
-                emit("start", opts.model)
-                agent = make(opts, emit, confirm, clients)
-                if data["question"] == "/clear":
-                    if agent.memory and confirm("memory", "حذف سابقهٔ همین گفتگو؟"):
-                        agent.memory.clear()
-                        emit("answer", "حافظهٔ گفتگو پاک شد.")
+            def worker():
+                try:
+                    emit("start", opts.model)
+                    agent = make(opts, emit, confirm, clients)
+                    if getattr(opts, "engine", "") == "ollama" and hasattr(agent, "model"):
+                        agent.model.stream = emit
+                    if data["question"] == "/clear":
+                        if agent.memory and confirm("memory", "حذف سابقهٔ همین گفتگو؟"):
+                            agent.memory.clear()
+                            emit("answer", "حافظهٔ گفتگو پاک شد.")
+                        else:
+                            emit("answer", "تغییری انجام نشد.")
                     else:
-                        emit("answer", "تغییری انجام نشد.")
-                else:
-                    agent.run(data["question"])
-            except (Cancelled, BrokenPipeError, ConnectionResetError):
-                pass
-            except Exception as e:
-                if not active["cancel"]:
-                    emit("failure", str(e)[:500])
-            finally:
-                with guard:
-                    active.clear()
-                lock.release()
-                for c in clients:
-                    c.close()
+                        agent.run(data["question"])
+                except (Cancelled, BrokenPipeError, ConnectionResetError):
+                    pass
+                except Exception as e:
+                    if not active["cancel"]:
+                        emit("failure", str(e)[:500])
+                finally:
+                    with guard:
+                        if active["cancel"]:
+                            channel["events"].append(
+                                dict(kind="failure", value="اجرا متوقف شد.", run=run)
+                            )
+                        active.clear()
+                        latest["expires"] = time.monotonic() + 120
+                    with channel["condition"]:
+                        channel["done"] = True
+                        channel["condition"].notify_all()
+                    lock.release()
+                    for c in clients:
+                        c.close()
+
+            threading.Thread(target=worker, daemon=True).start()
+            self.stream(channel)
+
+        def stream(self, channel):
+            self.start("application/x-ndjson")
+            i = 0
+            try:
+                while True:
+                    with channel["condition"]:
+                        channel["condition"].wait_for(
+                            lambda: i < len(channel["events"]) or channel["done"]
+                        )
+                        if i == len(channel["events"]):
+                            return
+                        event = channel["events"][i]
+                        i += 1
+                    if event["kind"] == "approval":
+                        with guard:
+                            if active.get("token") != event["value"]["token"]:
+                                continue
+                    self.wfile.write((dump(event) + "\n").encode())
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                return
 
     return ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
 
@@ -196,4 +274,8 @@ def server(args, make):
 def serve(args, make):
     with server(args, make) as httpd:
         print(f"Offline AI 2 · http://127.0.0.1:{httpd.server_port}/", flush=True)
+        if getattr(args, "open", False):
+            import subprocess
+
+            subprocess.Popen(["xdg-open", f"http://127.0.0.1:{httpd.server_port}/"])
         httpd.serve_forever()

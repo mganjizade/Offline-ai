@@ -13,11 +13,16 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 import project_harness as web
+from project_v2_research import order
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import project_internet as net
 import project_mcp as parallel
 import project_review as review
 import project_sandbox as sandbox
 import project_search as rag
+import project_v2_index as idx
+from project_memory import fingerprint
 from project_v2 import HOME, clip, rank
 
 OPS = {
@@ -131,6 +136,7 @@ def read(a, arg):
     name, _, offset = arg.partition("|")
     start = max(int(offset or "1"), 1)
     p = file_path(a, name)
+    digest = fingerprint(a.root, name)
     if p.suffix.lower() in (".pdf", ".docx", ".xlsx"):
         body = document(p)
     else:
@@ -139,6 +145,9 @@ def read(a, arg):
         body = review.snapshot(p)
     if not body or "PRIVATE KEY-----" in body:
         raise ValueError("No accessible text")
+    if fingerprint(a.root, name) != digest:
+        raise ValueError("File changed while reading")
+    a.files[name] = digest
     a.read_files.add(p)
     return "\n".join(
         f"{i}: {s}" for i, s in enumerate(body.splitlines()[start - 1 : start + 120], start)
@@ -149,7 +158,17 @@ def edit(a, arg):
     obj = json.loads(arg)
     name, old, new = (obj[k] for k in ("path", "old", "new"))
     path = file_path(a, name, True)
-    if path.exists() and path not in a.read_files:
+    if (
+        not path.exists()
+        and subprocess.run(
+            ["git", "check-ignore", "--quiet", "--", name], cwd=a.root, capture_output=True
+        ).returncode
+        == 0
+    ):
+        raise ValueError("Ignored path")
+    if path.exists() and (
+        path not in a.read_files or fingerprint(a.root, name) != a.files.get(name)
+    ):
         raise ValueError("Read this file first using read")
     if path.exists() and path.stat().st_size > 2_000_000:
         raise ValueError("File too large")
@@ -168,6 +187,7 @@ def edit(a, arg):
         raise ValueError("No valid change")
     a.permit("edit", review.diff(name, before, after) + "\n+ .ai/PLAN.md, .ai/CHANGES.md")
     review.review(a.root, {path: (before, after)}, confirm=lambda _: "yes", work=a.work)
+    a.files[name] = fingerprint(a.root, name)
     return "Applied and logged: " + name
 
 
@@ -193,7 +213,7 @@ def git(a, arg):
 
 
 def command(a, arg):
-    code, out = sandbox.run(a.root, arg, timeout=60)
+    code, out = sandbox.run(a.root, arg, timeout=60, limits=True)
     if code:
         raise ValueError(f"exit {code}: " + out[-360:])
     return out or "exit 0"
@@ -230,7 +250,11 @@ def rollback(a, key):
         for name, pair in changes.items()
     )
     a.permit("rollback", key + "\n" + preview)
-    return "Restored: " + str(len(a.work.rollback(key, confirm=lambda _: "yes")))
+    restored = a.work.rollback(key, confirm=lambda _: "yes")
+    for path in restored:
+        name = str(path.relative_to(a.root))
+        a.files[name] = fingerprint(a.root, name)
+    return "Restored: " + str(len(restored))
 
 
 def calendar(a, arg):
@@ -247,11 +271,29 @@ def calendar(a, arg):
         r"(?:local|google) (?:today|tomorrow|\d{4}-\d\d-\d\d)(?: \d\d?:\d\d [^\r\n]{1,200})?", arg
     ):
         raise ValueError("Calendar format invalid")
+    import project_dates
+    import os
+
+    parts = arg.split()
+    if parts[1] not in ("today", "tomorrow"):
+        y, m, d = map(int, parts[1].split("-"))
+        if y < 1700:
+            parts[1] = project_dates.gregorian(y, m, d).isoformat()
+        else:
+            parts[1] = datetime(y, m, d).date().isoformat()
+    normalized = " ".join(parts)
     a.permit(
-        "calendar", ("ثبت رویداد یک‌ساعته" if len(arg.split()) > 2 else "خواندن تقویم") + "\n" + arg
+        "calendar",
+        ("ثبت رویداد یک‌ساعته" if len(arg.split()) > 2 else "خواندن تقویم")
+        + "\n"
+        + arg
+        + " → "
+        + normalized
+        + " · Asia/Tehran",
     )
     return subprocess.run(
-        [str(HOME / "ai"), "--calendar", arg],
+        [str(HOME / "ai"), "--calendar", normalized],
+        env=dict(os.environ, TZ="Asia/Tehran"),
         input="yes\n",
         capture_output=True,
         timeout=180,
@@ -261,8 +303,7 @@ def calendar(a, arg):
 
 
 def search(a, query):
-    hits = rag.ranked_chunks(rag.chunks(a.root, project=True), query, project=True)
-    return rag.render(rank(hits, a.work, query, a.semantic), 4)
+    return idx.retrieve(a, query, rank)
 
 
 def sources(a, rows):
@@ -275,7 +316,14 @@ def sources(a, rows):
             continue
         ident = "S" + str(1 + max([int(s["id"][1:]) for s in a.sources] + [0]))
         text = f"[{ident}] {title} ({parsed.hostname}) {clip(body, 1400)}"
-        item = dict(id=ident, url=url, title=title, text=text, excerpt=clip(body, 1400))
+        item = dict(
+            retrieved=datetime.now(ZoneInfo("Asia/Tehran")).isoformat(timespec="seconds"),
+            id=ident,
+            url=url,
+            title=title,
+            text=text,
+            excerpt=clip(body, 1400),
+        )
         a.sources.append(item)
         a.emit("source", item)
         output.append(text)
@@ -286,13 +334,18 @@ def sources(a, rows):
 
 def research(a, query, engine):
     query = web.printable(query)
-    if not query or web.sensitive(query):
+    if (
+        not query
+        or web.sensitive(query)
+        or any(x in query for x in (str(a.root), ".env", "-----BEGIN", "Bearer "))
+        or any(len(n) > 3 and n in query for n in a.files)
+    ):
         raise ValueError("Public query only, max 220 characters")
     if a.web_count >= 3:
         raise ValueError("Search budget exhausted")
     a.permit("web", web.approval_preview(query, engine))
     a.web_count += 1
-    return sources(a, web.fetch(query, engine))
+    return sources(a, list(order(web.fetch(query, engine), query)))
 
 
 def browse(a, arg, visible=False):
@@ -343,7 +396,25 @@ def browse(a, arg, visible=False):
 
 
 def install(a):
+    import project_v2_code as code
+
     add = a.register
+    add(
+        "workspace",
+        "project structure, Git summary and local guidance",
+        lambda _: json.dumps(idx.workspace(a), ensure_ascii=False),
+    )
+    add(
+        "patch",
+        'test then apply reviewed batch JSON {"changes":[{"path":"...","old":"...","new":"..."}],"test":"command"}',
+        lambda q: code.patch(a, q),
+    )
+    add("ocr", "read Persian and English text from a project image path", lambda q: code.ocr(a, q))
+    add(
+        "lsp",
+        "Python definition and references, file.py:line:column (1-based)",
+        lambda q: code.lsp(a, q),
+    )
     add(
         "list_files",
         "list project file names, input optional substring",
@@ -352,6 +423,11 @@ def install(a):
             for p in rag.sources(a.root, code_only=False)
             if q.casefold() in p.name.casefold()
         ),
+    )
+    add(
+        "symbols",
+        "Find definitions and references, input one identifier",
+        lambda q: idx.symbols(a, q),
     )
     add("search", "semantic project code and text search, input keywords", lambda q: search(a, q))
     add(

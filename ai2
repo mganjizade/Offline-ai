@@ -10,7 +10,7 @@ import http.client
 
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
-from project_v2 import Agent, Local, MODELS, dump
+from project_v2 import Agent, Local, MODELS, STATE, dump
 from project_v2_tools import install
 from project_v2_mcp import connect, CONFIG
 
@@ -18,7 +18,7 @@ from project_v2_mcp import connect, CONFIG
 def make(args, emit, confirm, clients):
     agent = Agent(
         args.project,
-        Local(args.model, args.engine),
+        Local(args.model, args.engine) if args.command in ("chat", "gui") else None,
         emit,
         confirm,
         thread=args.thread,
@@ -27,10 +27,11 @@ def make(args, emit, confirm, clients):
         verify=not args.fast,
         steps=args.steps,
         team=args.team,
+        offline=args.offline,
         reviewer=Local(args.reviewer, args.engine) if args.reviewer else None,
     )
     install(agent)
-    if args.mcp:
+    if args.mcp and not args.offline:
         if args.command == "tools":
             connect(agent, clients)
         else:
@@ -72,13 +73,19 @@ def main():
     parser.add_argument("--thread", default="default")
     parser.add_argument("--steps", type=int, choices=range(1, 11), default=6)
     parser.add_argument("--port", type=int, default=8082)
+    parser.add_argument("--open", action="store_true", help="open local web UI after startup")
     parser.add_argument("--fast", action="store_true", help="skip independent review")
     parser.add_argument("--lexical", action="store_true", help="disable embedding ranking")
+    parser.add_argument("--offline", action="store_true", help="disable all external tools and MCP")
+    parser.add_argument(
+        "--auto", action="store_true", help="choose initial model using local benchmark and RAM"
+    )
+    parser.add_argument("--both", action="store_true", help="benchmark both local engines")
     parser.add_argument("--no-memory", action="store_true")
     parser.add_argument(
         "--mcp", action="store_true", help="discover trusted configured servers after approval"
     )
-    parser.add_argument("--version", action="version", version="Offline AI 2.0 preview")
+    parser.add_argument("--version", action="version", version="Offline AI 2.0 preview 2")
     args = parser.parse_args()
     if args.project and args.folder:
         parser.error("Choose only one project path")
@@ -92,31 +99,46 @@ def main():
                 f.write('{"servers":{}}\n')
         print(CONFIG)
         return
+    results_path = STATE / "benchmarks.json"
+
+    def select(available):
+        if args.auto and args.command in ("chat", "gui"):
+            from project_v2_bench import recommend
+
+            args.model = recommend(available, args.engine, results_path)
+            print("Model:", args.model, file=sys.stderr)
+
     args.engine = args.engine or ("ollama" if args.command == "gui" else "llama")
-    if args.command in ("chat", "gui") and args.engine == "ollama":
+    if args.command in ("chat", "gui", "benchmark") and (
+        args.engine == "ollama" or args.command == "benchmark" and args.both
+    ):
         from project_ollama import ensure as ensure_ollama
 
-        args.available = ensure_ollama()
+        args.available = [n for n in ensure_ollama() if (BASE / MODELS[n]["model"]).is_file()]
+        select(args.available)
         if args.model not in args.available or (
             args.reviewer and args.reviewer not in args.available
         ):
             parser.error("مدل در Ollama ثبت نشده است. ابتدا project_ollama.py را اجرا کنید.")
     elif args.command in ("chat", "benchmark", "gui"):
+        select([n for n in MODELS.sections() if (BASE / MODELS[n]["model"]).is_file()])
         ensure()
     if args.command == "benchmark":
         from project_v2_bench import benchmark
 
-        print(
-            dump(
-                benchmark(
-                    [
-                        m
-                        for m in ("general", "code", "nemotron")
-                        if (BASE / MODELS[m]["model"]).exists()
-                    ]
-                )
-            )
+        if args.both:
+            ensure()
+        import json
+        from project_review import save
+
+        results = benchmark([args.model], "both" if args.both else args.engine)
+        previous = json.loads(results_path.read_text()) if results_path.exists() else []
+        keys = {(r["engine"], r["model"]) for r in results}
+        save(
+            results_path,
+            dump(results + [r for r in previous if (r["engine"], r["model"]) not in keys]),
         )
+        print(dump(results))
         return
     if args.command == "gui":
         from project_v2_ui import serve
@@ -149,7 +171,7 @@ def main():
         agent = make(args, emit, confirm, clients)
         if args.command == "tools":
             for n, t in agent.tools.items():
-                print(clean(f"/{n}   {t.description}"))
+                print(clean(f"/{n}   [{t.effect}] {t.description}"))
         elif args.command == "clear":
             if agent.memory and confirm(
                 "memory", f"حذف حافظهٔ گفتگوی {args.thread} در {args.project}"
