@@ -330,6 +330,65 @@ class GeneralSearchTests(unittest.TestCase):
 
 
 class ParallelTests(unittest.TestCase):
+    def setUp(self):
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, XDG_CONFIG_HOME=home))
+        self.key = Path(home) / "offline-ai/parallel.key"
+
+    def test_denial_before_query(self):
+        from urllib.error import HTTPError
+
+        with patch.object(tools, "build_opener") as build:
+            op = build.return_value
+            op.open.side_effect = HTTPError(
+                "https://mcp.parallel.ai/mcp", 403, "private", {}, io.BytesIO(b"private")
+            )
+            with self.assertRaisesRegex(
+                tools.SearchError, "اتصال اولیه.*403.*عبارت ارسال نشد"
+            ) as err:
+                tools.lookup("private", "Parallel MCP")
+            self.assertNotIn("private", str(err.exception))
+            op.open.assert_called_once()
+            self.assertNotIn(b"private", op.open.call_args.args[0].data)
+
+    def test_denial_during_search_no_retry(self):
+        import project_mcp as m
+        from urllib.error import HTTPError
+        from unittest.mock import Mock
+
+        op = Mock()
+        with patch.object(m.Session, "rpc", return_value={"protocolVersion": m.VERSION}):
+            client = m.Session(op)
+        op.open.side_effect = HTTPError(
+            "https://mcp.parallel.ai/mcp", 403, "private", {}, io.BytesIO()
+        )
+        with self.assertRaisesRegex(m.AccessError, "جست‌وجو.*403.*تکرار نشد"):
+            client.search("demo")
+        op.open.assert_called_once()
+
+    def test_optional_private_parallel_key(self):
+        import project_mcp as m
+        from unittest.mock import Mock
+        from urllib.error import HTTPError
+
+        self.key.parent.mkdir()
+        self.key.write_text("test-only")
+        self.key.chmod(0o644)
+        op = Mock()
+        with self.assertRaises(m.AccessError):
+            m.Session(op)
+        op.open.assert_not_called()
+        self.key.chmod(0o600)
+        op.open.side_effect = HTTPError(
+            "https://mcp.parallel.ai/mcp", 401, "test-only", {}, io.BytesIO()
+        )
+        with self.assertRaisesRegex(m.AccessError, "401") as err:
+            m.Session(op)
+        request = op.open.call_args.args[0]
+        self.assertEqual(request.get_header("Authorization"), "Bearer test-only")
+        self.assertNotIn("test-only", request.full_url + str(err.exception))
+        self.assertNotIn(b"test-only", request.data)
+
     def test_permission_and_single_use(self):
         import project_web
 

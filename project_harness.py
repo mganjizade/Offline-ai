@@ -199,6 +199,8 @@ def lookup(query, engine):
                 rows = project_internet.google(query)
             else:
                 rows = project_internet.brave(query, build_opener(NoRedirect))
+        except project_mcp.AccessError as exc:
+            raise SearchError(str(exc)) from exc
         except HTTPError as exc:
             raise SearchError(f"{engine} پاسخ HTTP {exc.code} داد.") from exc
         except (TimeoutError, subprocess.TimeoutExpired) as exc:

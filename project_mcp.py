@@ -2,6 +2,10 @@
 
 import json
 import re
+import os
+import stat
+from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from http.client import HTTPException
 from urllib.request import Request
@@ -9,6 +13,31 @@ from urllib.request import Request
 ENGINE = "Parallel MCP"
 VERSION = "2025-06-18"
 LIMIT = 3_000_000
+
+
+class AccessError(Exception):
+    """Safe to show to the user. Never include request headers or server text."""
+
+
+def api_key():
+    config = Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config")
+    path = config / "offline-ai/parallel.key"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise AccessError("فایل parallel.key قابل خواندن نیست. عبارت ارسال نشد.") from exc
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise AccessError(
+                "فایل parallel.key باید متعلق به شما و فقط برای شما قابل دسترسی باشد (۶۰۰). عبارت ارسال نشد."
+            )
+        key = f.read(4097).strip()
+    if not key or len(key) > 4096 or not all(33 <= c <= 126 for c in key):
+        raise AccessError("محتوای parallel.key معتبر نیست. عبارت ارسال نشد.")
+    return key.decode("ascii")
 
 
 def response_data(response):
@@ -34,6 +63,9 @@ class Session:
             "Accept": "application/json, text/event-stream",
             "Content-Type": "application/json",
         }
+        key = api_key()
+        if key:
+            self.headers["Authorization"] = "Bearer " + key
         init = self.rpc(
             1,
             "initialize",
@@ -53,7 +85,25 @@ class Session:
         if ident is not None:
             msg["id"] = ident
         req = Request("https://mcp.parallel.ai/mcp", json.dumps(msg).encode(), self.headers)
-        with self.opener.open(req, timeout=20) as response:
+        try:
+            response = self.opener.open(req, timeout=20)
+        except HTTPError as exc:
+            with exc:
+                if exc.code not in (401, 403, 429):
+                    raise
+                stage = {"web_search": "جست‌وجو", "web_fetch": "خواندن منابع"}.get(
+                    params.get("name"), "اتصال اولیه"
+                )
+                detail = {
+                    401: "احراز هویت پذیرفته نشد. تنظیمات parallel.key را بررسی کنید.",
+                    403: "دسترسی رد شد. علت دقیق از روی این کد مشخص نیست.",
+                    429: "تعداد درخواست‌ها به سقف مجاز رسیده است. بعداً امتحان کنید.",
+                }[exc.code]
+                status = "عبارت ارسال نشد." if method != "tools/call" else "درخواست تکرار نشد."
+                raise AccessError(
+                    f"Parallel MCP در مرحلهٔ {stage} (HTTP {exc.code}) — {detail} {status}"
+                ) from exc
+        with response:
             if method == "initialize" and response.headers.get("mcp-session-id"):
                 self.headers["Mcp-Session-Id"] = response.headers["mcp-session-id"]
             if ident is None:
@@ -138,7 +188,7 @@ def lookup(query, opener):
                 row = rows[url]
                 row[2] = body[:1650] if body.startswith(row[2]) else row[2] + " … " + body[:1000]
                 row[1] += " [گزیدهٔ صفحه]"
-    except (OSError, HTTPException, ValueError, TypeError, AttributeError, KeyError):
+    except (AccessError, OSError, HTTPException, ValueError, TypeError, AttributeError, KeyError):
         # Search excerpts remain useful even if page extraction is unavailable.
         pass
     return list(rows.values())
