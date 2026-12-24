@@ -78,7 +78,11 @@ def sources(root, *, code_only=True):
         ):
             continue
         if code_only:
-            if SENSITIVE.search(rel.name) or any(p.startswith("build-") for p in rel.parts[:-1]):
+            if (
+                rel.name.lower() in {"google-client.json", "google-token.json"}
+                or SENSITIVE.search(rel.name)
+                or any(p.startswith("build-") for p in rel.parts[:-1])
+            ):
                 continue
             if (
                 rel.suffix

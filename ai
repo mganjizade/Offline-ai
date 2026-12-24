@@ -29,6 +29,7 @@ models = configparser.ConfigParser(interpolation=None)
 models.read(root / 'models.ini')
 parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False, epilog="Open the Qt desktop with ai gui [DIR]")
 parser.add_argument('--desktop', action='store_true', help=argparse.SUPPRESS)
+parser.add_argument('--calendar', metavar='REQUEST', help='[local|google] YYYY-MM-DD [HH:MM TITLE]')
 parser.add_argument('--version', action='version', version='ai ' + VERSION)
 parser.add_argument('--doctor', action='store_true', help='Check ai installation (also: ai doctor)')
 parser.add_argument('--profile', choices=PROFILES, default='auto')
@@ -60,9 +61,20 @@ args = parser.parse_intermixed_args()
 channel = None
 if args.desktop:
     import desktop_io
-    if not args.project:
+    if not args.project and args.calendar is None:
         parser.error('Desktop requires an explicit project')
     channel = desktop_io.connect()
+from project_calendar import calendar, calendar_intent
+agenda = args.calendar
+if agenda is None and (args.desktop or args.project or args.files) and args.prompt:
+    agenda = calendar_intent(args.prompt)
+if agenda is not None:
+    result = calendar(agenda)
+    if args.desktop:
+        desktop_io.emit('result', result)
+    else:
+        print(result)
+    sys.exit(0)
 if args.doctor or sys.argv[1:] == ['doctor']:
     sys.exit(doctor(root, models))
 if args.project is None and args.files and Path(args.files[0]).expanduser().is_dir():

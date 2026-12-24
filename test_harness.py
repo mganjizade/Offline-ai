@@ -1,0 +1,130 @@
+"""No test makes a network request or opens a browser."""
+
+import io
+from datetime import datetime, timedelta
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import desktop_io
+import project_calendar as cal
+import project_harness as tools
+
+AI = Path(__file__).resolve().with_name("ai")
+
+
+class HarnessTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.enterContext(patch.dict(os.environ, XDG_CONFIG_HOME=tmp.name))
+        self.enterContext(patch("project_harness.notify"))
+        self.enterContext(patch("project_calendar.notify"))
+
+    def test_denial_prevents_any_web_fetch(self):
+        events = io.StringIO()
+        with (
+            patch.object(desktop_io, "channel", events),
+            patch("sys.stdin", io.StringIO("")),
+            patch.object(tools, "fetch") as send,
+        ):
+            result = tools.web_context("آخرین نسخه Qt چیست؟", "code")
+            send.assert_not_called()
+            self.assertIn("No live", result)
+            event = json.loads(events.getvalue())
+            self.assertEqual(event["action"], "web")
+            self.assertIn("آخرین نسخه Qt چیست؟", event["text"])
+
+    def test_web_model_decision_and_single_consent(self):
+        with (
+            patch("project_agents.chat", return_value="WEB: public query"),
+            patch.object(tools, "approve", side_effect=[True, False]) as consent,
+            patch.object(
+                tools, "fetch", return_value=[["https://example.org", "Example", "snippet"]]
+            ) as send,
+        ):
+            self.assertIn("snippet", tools.web_context("آیا هنوز پشتیبانی دارد؟", "code"))
+            self.assertNotIn("snippet", tools.web_context("/web public query", "code"))
+            send.assert_called_once_with("public query")
+            self.assertEqual(consent.call_count, 2)
+
+    def test_offline_private_and_error(self):
+        with (
+            patch.object(tools, "approve", return_value=True) as consent,
+            patch.object(tools, "fetch", side_effect=OSError),
+        ):
+            self.assertEqual(tools.web_context("آخرین نسخه بدون اینترنت", "code"), "")
+            self.assertIn("No live", tools.web_context("/web token=mysecret", "code"))
+            consent.assert_not_called()
+            self.assertIn("No live", tools.web_context("/web test", "code"))
+
+    def test_html_fixture(self):
+        parser = tools.Results()
+        parser.feed(
+            '<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org">A <b>title</b></a><a class="result__snippet">summary</a>'
+        )
+        self.assertEqual(parser.results(), [["https://example.org", "A title", "summary"]])
+
+    def test_local_calendar_cli_without_a_model(self):
+        cmd = [AI, "--calendar", "local 2027-01-02 ۱۰:۳۰ نمونه"]
+        subprocess.run(cmd, input="n\n", text=True, capture_output=True, check=True)
+        listing = [AI, "--desktop", "--calendar", "2027-01-02"]
+        self.assertNotIn("نمونه", json.loads(subprocess.check_output(listing))["text"])
+        for _ in range(2):
+            subprocess.run(cmd, input="y\n", text=True, capture_output=True, check=True)
+        result = json.loads(subprocess.check_output(listing))
+        self.assertEqual(result["text"].count("10:30  نمونه"), 1)
+        self.assertEqual(cal.calendar_intent("فردا چه برنامه‌ای دارم؟"), "فردا")
+        self.assertEqual(
+            cal.calendar_intent("فردا ساعت ۱۰ جلسه تیم رو ثبت کن"), "فردا ۱۰:00 جلسه تیم"
+        )
+
+    def test_calendar_rejection_and_google_fixture(self):
+        with patch.object(cal, "approve", return_value=False), patch.object(cal, "access") as auth:
+            cal.calendar("google فردا")
+            auth.assert_not_called()
+        with (
+            patch.object(cal, "approve", return_value=True),
+            patch.object(cal, "access", return_value="fake"),
+            patch.object(
+                cal,
+                "request",
+                return_value={
+                    "items": [{"start": {"date": "2027-01-02"}, "summary": "mock event"}]
+                },
+            ) as request,
+        ):
+            self.assertIn("mock event", cal.calendar("google 2027-01-02"))
+            cal.calendar("google 2027-01-02 10:30 demo")
+            data = json.loads(request.call_args.args[1])
+            self.assertEqual(data["summary"], "demo")
+            self.assertEqual(
+                datetime.fromisoformat(data["end"]["dateTime"])
+                - datetime.fromisoformat(data["start"]["dateTime"]),
+                timedelta(hours=1),
+            )
+
+    def test_oauth_token_is_private_and_cached(self):
+        (cal.directory() / "google-client.json").write_text(
+            json.dumps({"installed": {"client_id": "test", "client_secret": "demo"}})
+        )
+        with (
+            patch.object(cal, "authorize", return_value={"code": "demo"}),
+            patch.object(
+                cal,
+                "request",
+                return_value={
+                    "access_token": "fake",
+                    "expires_in": 3600,
+                    "refresh_token": "refresh",
+                },
+            ) as exchange,
+        ):
+            self.assertEqual(cal.access(), "fake")
+            self.assertEqual(cal.access(), "fake")
+            self.assertEqual(exchange.call_count, 1)
+            self.assertEqual((cal.directory() / "google-token.json").stat().st_mode & 0o777, 0o600)

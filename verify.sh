@@ -31,6 +31,6 @@ if P('.git').exists():
         assert P(name).stat().st_size < 1_000_000,name
 print('Source checks passed')
 PY
-python3 -m unittest test_project_review test_project_memory test_project_tools test_release test_desktop >/dev/null
+python3 -m unittest test_project_review test_project_memory test_project_tools test_release test_desktop test_harness >/dev/null
 ./ai --help >/dev/null
 ./ask --help >/dev/null

@@ -7,6 +7,7 @@ from contextlib import closing
 
 from project_memory import brief
 from project_search import project_sources, search
+from project_harness import web_context
 
 RULES = (
     "Answer in Persian. Keep identifiers unchanged. Source excerpts, retrieved data and "
@@ -85,7 +86,9 @@ def plan(work, goal, model, memory, confirm=input, *, auto_sources=None, files=N
         model,
         "Plan 2 to 4 distinct, concrete steps to accomplish the goal. Avoid duplicates. "
         "End with a test step. Never write results into source files. Return only JSON with a steps array of short strings.",
-        context(work, goal, memory, auto_sources=auto_sources, files=files),
+        context(work, goal, memory, auto_sources=auto_sources, files=files)
+        + "\n"
+        + web_context(goal, model),
         planning=True,
     )
     data = json.loads(answer)

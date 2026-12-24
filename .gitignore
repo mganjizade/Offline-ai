@@ -30,3 +30,7 @@ dist/
 *.AppImage
 *.q4nx
 *.AppDir/
+
+google-client.json
+google-token.json
+calendar.sqlite*

@@ -271,7 +271,8 @@ private:
         files->setTextElideMode(Qt::ElideMiddle);
         files->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         files->setSpacing(1);
-        files->setToolTip("بدون تیک، فایل‌های مرتبط خودکار انتخاب می‌شوند. برای محدود کردن درخواست، "
+        files->setToolTip("بدون تیک، فایل‌های مرتبط خودکار انتخاب می‌شوند. برای محدود کردن "
+                          "درخواست، "
                           "فایل‌های دلخواه را تیک بزنید.");
         connect(files, &QListWidget::itemChanged, this, [this] { showCount(); });
         connect(files, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *item) {
@@ -365,7 +366,8 @@ private:
                              "ask",
                              selectedFiles().isEmpty()
                                  ? "کد پروژه را بررسی کن و ایرادهای مهم را با نام فایل و شمارهٔ خط توضیح بده."
-                                 : "کد فایل‌های انتخابی را بررسی کن و ایرادهای مهم را با نام فایل و شمارهٔ "
+                                 : "کد فایل‌های انتخابی را بررسی کن و ایرادهای مهم را با نام فایل و "
+                                   "شمارهٔ "
                                    "خط توضیح بده.");
                      }),
             1);
@@ -427,6 +429,10 @@ private:
         edit = addMode("ویرایش", "edit", "edit");
         plan = addMode("برنامه", "task", "plan");
         row->addStretch();
+        auto calendar = button("تقویم", "", "plain");
+        controls << calendar;
+        row->addWidget(calendar);
+        connect(calendar, &QPushButton::clicked, this, [this] { openCalendar(); });
         settings = button("تنظیمات", "setup", "plain");
         settings->setToolTip("جست‌وجوی کد، تست و اصلاح خودکار");
         connect(settings, &QPushButton::clicked, this, [this] { options(); });
@@ -491,20 +497,26 @@ private:
                 QString("درخواستت رو روی %1 فایل انتخابی بررسی می‌کنم.")
                     .arg(n));
         else if (!rag)
-            intro->setText("برای بررسی کد، فایل‌های دلخواه رو از فهرست انتخاب "
-                           "کن.");
+            intro->setText(
+                "برای بررسی کد، فایل‌های دلخواه رو از فهرست انتخاب "
+                "کن.");
         else if (totalFiles == 0 && !scanner)
-            intro->setText("هنوز فایل متنی پیدا نشده. می‌تونی با + فایل اضافه "
-                           "کنی.");
+            intro->setText(
+                "هنوز فایل متنی پیدا نشده. می‌تونی با + فایل اضافه "
+                "کنی.");
         else
-            intro->setText("فایل‌های مرتبط رو خودم می‌خونم. برای محدود کردن بررسی، فایل‌ها رو تیک "
+            intro->setText("فایل‌های مرتبط رو خودم می‌خونم. برای محدود کردن بررسی، فایل‌ها رو "
+                           "تیک "
                            "بزن.");
         QString modeText = n ? QString("%1 انتخابی").arg(n) : (rag ? "خودکار" : "دستی");
         count->setText(QString("%1 فایل   ·   %2").arg(qMax(totalFiles, files->count())).arg(modeText));
-        count->setToolTip(totalFiles > 5000 ? "فقط ۵۰۰۰ مسیر اول نمایش داده می‌شود. برای فایل‌های دیگر "
-                                              "از + استفاده کنید."
-                                            : "برای تمرکز روی فایل‌های خاص، آن‌ها را تیک "
-                                              "بزنید.");
+        count->setToolTip(
+            totalFiles > 5000
+                ? "فقط ۵۰۰۰ مسیر اول نمایش داده می‌شود. برای فایل‌های "
+                  "دیگر "
+                  "از + استفاده کنید."
+                : "برای تمرکز روی فایل‌های خاص، آن‌ها را تیک "
+                  "بزنید.");
     }
     void filterFiles() {
         for (int i = 0; i < files->count(); ++i) {
@@ -622,6 +634,44 @@ private:
         filter->clear();
         showCount();
     }
+    void openCalendar() {
+        QDialog dlg(this);
+        dlg.setWindowTitle("تقویم");
+        QVBoxLayout layout(&dlg);
+        QComboBox provider;
+        provider.addItems({"تقویم محلی", "Google Calendar"});
+        QCalendarWidget days;
+        days.setLocale(QLocale(QLocale::English, QLocale::UnitedKingdom));
+        days.setLayoutDirection(Qt::LeftToRight);
+        days.setFirstDayOfWeek(Qt::Saturday);
+        QTimeEdit time(QTime(9, 0));
+        time.setDisplayFormat("HH:mm");
+        QLineEdit title;
+        title.setPlaceholderText("عنوان رویداد یک‌ساعته");
+        title.setMaxLength(200);
+        layout.addWidget(&provider);
+        layout.addWidget(&days);
+        layout.addWidget(label("تاریخ میلادی و ساعت محلی رایانه", "muted"));
+        layout.addWidget(&time);
+        layout.addWidget(&title);
+        auto list = button("نمایش رویدادهای روز");
+        auto add = button("ثبت رویداد", "", "primary");
+        layout.addWidget(list);
+        layout.addWidget(add);
+        add->setEnabled(false);
+        connect(&title, &QLineEdit::textChanged, &dlg,
+                [&] { add->setEnabled(!title.text().trimmed().isEmpty()); });
+        connect(list, &QPushButton::clicked, &dlg, [&] { dlg.done(1); });
+        connect(add, &QPushButton::clicked, &dlg, [&] { dlg.done(2); });
+        int choice = dlg.exec();
+        if (!choice)
+            return;
+        QString request =
+            (provider.currentIndex() ? "google " : "local ") + days.selectedDate().toString(Qt::ISODate);
+        if (choice == 2)
+            request += " " + time.time().toString("HH:mm") + " " + title.text().trimmed();
+        run("calendar", request);
+    }
     void options() {
         QDialog dlg(this);
         dlg.setWindowTitle("تنظیمات درخواست");
@@ -713,7 +763,8 @@ private:
         layout.addWidget(download);
         connect(download, &QPushButton::clicked, &dlg, [this, &dlg] {
             if (QMessageBox::question(this, "دانلود",
-                                      "دریافت مدل‌ها از اینترنت شروع شود؟ برای فایل‌های موقت "
+                                      "دریافت مدل‌ها از اینترنت شروع شود؟ برای فایل‌های "
+                                      "موقت "
                                       "۳۰ "
                                       "گیگابایت "
                                       "فضا در نظر بگیرید.",
@@ -723,7 +774,8 @@ private:
                 run("download");
             }
         });
-        auto note = label("مدل‌ها و حافظه بیرون از بسته نگهداری می‌شوند. فقط پوشهٔ نصب مورد "
+        auto note = label("مدل‌ها و حافظه بیرون از بسته نگهداری می‌شوند. فقط پوشهٔ نصب "
+                          "مورد "
                           "اعتماد "
                           "خودت "
                           "را انتخاب کن.",
@@ -775,9 +827,12 @@ private:
         layout->setContentsMargins(22, 22, 22, 22);
         layout->setSpacing(13);
         bool isPlan = event["action"] == "plan", undo = event["action"] == "rollback";
-        layout->addWidget(label(isPlan ? "برنامه جایگزین فهرست قبلی شود؟"
-                                : undo ? "تغییرات زیر برگردانده شود؟"
-                                       : "تغییرات زیر روی پروژه اعمال شود؟",
+        bool web = event["action"] == "web", calendar = event["action"] == "calendar";
+        layout->addWidget(label(web        ? "اجازهٔ جست‌وجوی اینترنتی"
+                                : calendar ? "تأیید عملیات تقویم"
+                                : isPlan   ? "برنامه جایگزین فهرست قبلی شود؟"
+                                : undo     ? "تغییرات زیر برگردانده شود؟"
+                                           : "تغییرات زیر روی پروژه اعمال شود؟",
                                 "section"));
         auto preview = new QPlainTextEdit;
         preview->setReadOnly(true);
@@ -797,16 +852,25 @@ private:
         preview->moveCursor(QTextCursor::Start);
         layout->addWidget(preview, 1);
         auto note = label(
-            isPlan ? "ویرایش فایل‌ها همچنان به تأیید جداگانه نیاز "
-                     "دارد."
-                   : (test.isEmpty() || undo
-                          ? "تفاوت‌ها در گزارش پروژه ثبت می‌شوند."
-                          : "تست ایزوله و بازگردانی در صورت شکست فعال است.   " + test),
+            web ? "عبارت بالا به DuckDuckGo فرستاده می‌شود. در صورت وجود اطلاعات خصوصی درخواست را رد "
+                  "کن."
+            : calendar ? "دسترسی گوگل فقط در صورت انتخاب Google Calendar انجام "
+                         "می‌شود."
+            : isPlan   ? "ویرایش فایل‌ها همچنان به تأیید جداگانه نیاز "
+                         "دارد."
+                       : (test.isEmpty() || undo
+                              ? "تفاوت‌ها در گزارش پروژه ثبت می‌شوند."
+                              : "تست ایزوله و بازگردانی در صورت شکست فعال است.   " + test),
             "muted");
         note->setWordWrap(true);
         layout->addWidget(note);
         auto buttons = new QHBoxLayout;
-        auto accept = button(isPlan ? "ذخیرهٔ برنامه" : undo ? "بازگردانی" : "اعمال تغییرات", "", "primary");
+        auto accept = button(web        ? "جست‌وجو"
+                             : calendar ? "تأیید"
+                             : isPlan   ? "ذخیرهٔ برنامه"
+                             : undo     ? "بازگردانی"
+                                        : "اعمال تغییرات",
+                             "", "primary");
         auto deny = button("رد کردن");
         deny->setDefault(true);
         accept->setAutoDefault(false);
@@ -827,13 +891,16 @@ private:
             return;
         }
         bool admin = QStringList{"bootstrap", "doctor", "import", "download"}.contains(what);
-        if (!admin && project.isEmpty() && !pickProject())
+        if (!admin && what != "calendar" && project.isEmpty() && !pickProject())
             return;
         QString executable = root + "/ai";
         QStringList args;
         QString title;
         bool message = what == "ask" || what == "edit" || what == "plan";
-        if (admin) {
+        if (what == "calendar") {
+            args << "--desktop" << "--calendar=" + payload;
+            title = "تقویم";
+        } else if (admin) {
             if (what == "doctor") {
                 args << "--doctor";
                 title = "عیب‌یابی سیستم";
@@ -913,12 +980,14 @@ private:
                 const QString kind = event["kind"].toString(), txt = event["text"].toString();
                 if (kind == "approval" && !event["token"].toString().isEmpty()) {
                     bool yes = confirm(event);
-                    if (yes) {
+                    if (yes && event["action"] != "web") {
                         guarded = true;
                         send->setEnabled(false);
                     }
                     QJsonObject answer{{"token", event["token"]}, {"yes", yes}};
                     job.write(QJsonDocument(answer).toJson(QJsonDocument::Compact) + "\n");
+                } else if (kind == "notice") {
+                    append("\n" + txt + "\n", "#54757c");
                 } else if (kind == "sources") {
                     QStringList paths;
                     for (auto value : event["files"].toArray())
