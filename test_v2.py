@@ -363,9 +363,9 @@ for line in sys.stdin:
                 t.web, "fetch", return_value=[["https://example.org", "SDR", "HackRF One"]]
             ) as send:
                 self.assertIn("HackRF", agent.run(question))
-                send.assert_called_once_with(t.web.SDR_HARDWARE, t.net.default_engine())
+                send.assert_called_once_with(t.wiki.RADIO_QUERY, t.wiki.ENGINE)
                 self.confirm.assert_called_once()
-                self.assertIn("Software Defined Radio", self.confirm.call_args.args[1])
+                self.assertIn(t.wiki.RADIO_QUERY, self.confirm.call_args.args[1])
                 self.assertIn("approved", [name for name, _ in self.events])
                 agent.model.assert_called_once()
         self.assertFalse(v.catalog_intent("SDR در فروش", []))
@@ -379,8 +379,8 @@ for line in sys.stdin:
             self.assertIn("HTTP 403", answer)
             self.assertIn("ثبت شد", answer)
             self.assertNotIn("رد شد", answer)
-            self.assertEqual(self.confirm.call_count, 2)
-            self.assertEqual(send.call_count, 2)
+            self.assertEqual(self.confirm.call_count, 3)
+            self.assertEqual(send.call_count, 3)
             self.assertIn("Bing", answer)
 
     def test_radio_denied_and_offline(self):
@@ -595,7 +595,13 @@ for line in sys.stdin:
                 self.subTest(question=question),
                 patch.object(t.net, "default_engine", return_value="Parallel MCP"),
                 patch.object(
-                    t.web, "fetch", side_effect=[t.web.SearchError("HTTP 403"), rows]
+                    t.web,
+                    "fetch",
+                    side_effect=[
+                        t.web.SearchError("HTTP 503"),
+                        t.web.SearchError("HTTP 403"),
+                        rows,
+                    ],
                 ) as send,
             ):
                 a = self.make("HackRF One [S1]", verify=False)
@@ -605,9 +611,9 @@ for line in sys.stdin:
                 self.assertIn("HackRF", a.run(question))
                 self.assertEqual(
                     [x.args for x in send.call_args_list],
-                    [(query, "Parallel MCP"), (query, "Bing")],
+                    [(t.wiki.RADIO_QUERY, t.wiki.ENGINE), (query, "Parallel MCP"), (query, "Bing")],
                 )
-                self.assertEqual(self.confirm.call_count, 2)
+                self.assertEqual(self.confirm.call_count, 3)
                 self.assertIn("HTTP 403", self.confirm.call_args.args[1])
                 self.assertIn("Bing", self.confirm.call_args.args[1])
                 self.assertNotIn("اطلاعات بیشتری", self.confirm.call_args.args[1])
@@ -672,10 +678,10 @@ for line in sys.stdin:
     def test_blocked_provider_cooldown_requires_new_permission(self):
         a = self.make(verify=False)
         with patch.object(t.web, "fetch", side_effect=t.web.SearchError("HTTP 403")) as send:
-            a.run("رادیو SDR رو برام پیدا کن")
+            a.run("/web general public topic")
             self.assertEqual(send.call_count, 2)
             self.confirm.return_value = False
-            a.run("رادیو SDR رو برام پیدا کن")
+            a.run("/web general public topic")
             self.assertIn("Bing", self.confirm.call_args.args[1])
             self.assertEqual(send.call_count, 2)
             self.assertEqual(self.confirm.call_count, 3)
@@ -687,3 +693,83 @@ for line in sys.stdin:
             merge_catalog_lines("Airspy Mini [S1]\nAirspy Mini [S2]\nAirspy HF+ [S3]"),
             "Airspy Mini [S1] [S2]\nAirspy HF+ [S3]",
         )
+
+    def test_wiki_catalog_from_remote_table(self):
+        import project_v2_wiki as wiki
+
+        table = """{| class="wikitable sortable"
+! Name
+! Type
+|-
+| Alpha-17<ref>untrusted text</ref>
+| Pre-built
+|-
+| [[Beta|Beta Pro]]
+| Pre-built
+|-
+| Gamma XL
+| USB
+|}"""
+        hits = {
+            "search": [
+                {"pageid": id, "title": title}
+                for id, title in enumerate(
+                    ["Unrelated", "Software-defined radio", "List of software-defined radios"], 1
+                )
+            ]
+        }
+        page = dict(
+            pageid=3,
+            title="List of software-defined radios",
+            revisions=[{"slots": {"main": {"content": table}}}],
+        )
+        with (
+            patch.object(wiki, "request", side_effect=[hits, {"pages": [page]}]) as req,
+            patch.object(t.web, "fetch", side_effect=lambda q, e: wiki.lookup(q, None)),
+        ):
+            a = self.make()
+            result = a.run("رادیو SDR رو برام پیدا کن")
+            self.assertEqual(len(req.call_args.kwargs["pageids"].split("|")), 2)
+            self.assertIn("Alpha-17", result)
+            self.assertIn("Beta Pro", result)
+            self.assertIn("Gamma XL", result)
+            self.assertIn("[S1]", result)
+            self.assertNotIn("untrusted", result)
+            self.assertEqual(a.sources[0]["url"], "https://en.wikipedia.org/?curid=3")
+            self.confirm.assert_called_once()
+            a.model.assert_not_called()
+
+    def test_wiki_wrong_results_and_refusal(self):
+        self.assertEqual(
+            t.wiki.select(t.wiki.RADIO_QUERY, [dict(title="Unrelated", pageid=19)]), []
+        )
+        self.confirm.return_value = False
+        with patch.object(t.web, "fetch") as send:
+            self.make().run("/web_wiki رادیو")
+            self.assertIn("fa.wikipedia.org", self.confirm.call_args.args[1])
+            send.assert_not_called()
+
+    def test_reference_fallback_excludes_live_requests(self):
+        for q in ["قیمت امروز انواع لپ‌تاپ", "latest list of exchange rates", "weather today"]:
+            self.assertFalse(t.wiki.reference_query(q))
+        a = self.make()
+        with (
+            patch.object(t.net, "default_engine", return_value="Parallel MCP"),
+            patch.object(
+                t.web,
+                "fetch",
+                side_effect=[
+                    t.web.SearchError("HTTP 403"),
+                    [],
+                    [["https://en.wikipedia.org/?curid=10", "Radio", "History of radio"]],
+                ],
+            ) as send,
+        ):
+            self.assertIn("Radio", a.act("web", "history of radio"))
+            self.assertEqual(self.confirm.call_count, 3)
+            self.assertEqual(send.call_args.args[1], "Wikipedia")
+            self.assertIn("en.wikipedia.org", self.confirm.call_args.args[1])
+
+    def test_wiki_table_requires_name_first(self):
+        table = '{| class="wikitable"\n! Price\n! Name\n|-\n| USD 45\n| Device\n|}'
+        self.assertEqual(t.wiki.names(table), [])

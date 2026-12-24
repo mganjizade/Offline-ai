@@ -191,6 +191,22 @@ def parse_page(engine, query, html):
 
 
 def lookup(query, engine):
+    if engine == "Wikipedia":
+        import project_v2_wiki as wiki
+
+        try:
+            return wiki.lookup(query, build_opener(NoRedirect))
+        except HTTPError as exc:
+            raise SearchError(f"Wikipedia HTTP {exc.code}") from exc
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            http.client.HTTPException,
+        ) as exc:
+            raise SearchError("دریافت اطلاعات از ویکی‌پدیا کامل نشد.") from exc
     if engine in (project_mcp.ENGINE, project_internet.GOOGLE, project_internet.BRAVE):
         try:
             if engine == project_mcp.ENGINE:
@@ -264,7 +280,9 @@ def fetch(query, engine="DuckDuckGo"):
         input=query,
         encoding="utf-8",
         capture_output=True,
-        timeout={project_internet.GOOGLE: 120, project_mcp.ENGINE: 85}.get(engine, 18),
+        timeout={"Wikipedia": 28, project_internet.GOOGLE: 120, project_mcp.ENGINE: 85}.get(
+            engine, 18
+        ),
         check=True,
     )
     result = json.loads(helper.stdout)
@@ -363,6 +381,10 @@ def proposal(message, model):
 
 
 def approval_preview(query, engine):
+    if engine == "Wikipedia":
+        import project_v2_wiki as wiki
+
+        return f"جست‌وجو در {wiki.host(query)} و خواندن حداکثر دو صفحهٔ مرتبط از همان سایت؟\n{query}"
     note = ""
     if engine == project_mcp.ENGINE:
         note = "همین سرویس بخش‌های مرتبط از حداکثر دو نتیجه را هم می‌خواند. تحلیل روی سیستم شما انجام می‌شود.\n"

@@ -17,6 +17,7 @@ from pathlib import Path
 import project_search as rag
 import project_dates
 import project_v2_research as research
+import project_v2_wiki as wiki
 import project_v2_runs as runs
 from project_v2_index import fresh, workspace
 from project_harness import SDR_HARDWARE, hardware_catalog
@@ -690,7 +691,10 @@ class Agent:
                     break
                 continue
             if name.startswith("web") and (
-                self.catalog or question.startswith("/") and len(self.sources) >= 2
+                self.catalog
+                or name == "web_wiki"
+                or question.startswith("/")
+                and len(self.sources) >= 2
             ):
                 break
             if (
@@ -723,6 +727,10 @@ class Agent:
         if job.phase not in ("denied", "uncertain"):
             job.save("writing", step=d["steps"])
         context = self.context(question, history)
+        if self.catalog and not final:
+            final = wiki.catalog_answer(self.sources)
+            if final:
+                self.emit("verify", "نام مدل‌ها از ستون نام دستگاه در جدول منبع استخراج شد.")
         if not final:
             if resolved != question and self.sources:
                 context["request"] = resolved

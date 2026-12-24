@@ -14,6 +14,7 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 import project_harness as web
+import project_v2_wiki as wiki
 from project_v2_research import order
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -348,14 +349,21 @@ def research(a, query, engine, *, alternate=False):
     if alternate and engine in (parallel.ENGINE, net.BRAVE):
         engines.append("Bing")
         if time.monotonic() < a.provider_retry.get(engine, 0):
-            a.emit("plan", f"{engine} اخیراً دسترسی را رد کرد. برای استفاده از Bing اجازه می‌گیرم.")
+            a.emit("plan", f"{engine} اخیراً دسترسی را رد کرد. این سرویس موقتاً کنار گذاشته شد.")
             engines = ["Bing"]
+    if alternate and a.catalog and query == web.SDR_HARDWARE:
+        engines.insert(0, wiki.ENGINE)
+    elif alternate and wiki.reference_query(query):
+        engines.append(wiki.ENGINE)
     errors = []
     for provider in engines:
+        actual = (
+            wiki.RADIO_QUERY if provider == wiki.ENGINE and query == web.SDR_HARDWARE else query
+        )
         if a.web_count >= 3:
             errors.append("سقف سه جست‌وجو در این نوبت پر شد.")
             break
-        preview = web.approval_preview(query, provider)
+        preview = web.approval_preview(actual, provider)
         if errors:
             preview = errors[-1] + "\n\nبرای جست‌وجوی جایگزین اجازهٔ جداگانه لازم است.\n" + preview
         try:
@@ -368,7 +376,7 @@ def research(a, query, engine, *, alternate=False):
         if a.job:
             a.job.save("executing")
         try:
-            rows = list(order(web.fetch(query, provider), query))
+            rows = list(order(web.fetch(actual, provider), actual))
             if not rows:
                 raise web.SearchError("نتیجهٔ مرتبط و قابل خواندن پیدا نشد.")
         except (web.SearchError, subprocess.SubprocessError, OSError, ValueError) as exc:
@@ -378,6 +386,8 @@ def research(a, query, engine, *, alternate=False):
             errors.append(detail if detail.startswith(provider) else f"{provider} — {detail}")
             a.emit("error", errors[-1])
             continue
+        if provider == wiki.ENGINE:
+            rows.sort(key=lambda row: not row[2].startswith(wiki.PREFIX))
         a.emit("plan", f"{provider} · {len(rows)} نتیجه برای بررسی")
         return sources(a, rows)
     raise web.SearchError("\n".join(errors))
@@ -504,6 +514,11 @@ def install(a):
         "web",
         "public research with sources, specific standalone query",
         lambda q: research(a, q, net.default_engine(), alternate=True),
+    )
+    add(
+        "web_wiki",
+        "Encyclopedic reference search in English or Persian Wikipedia",
+        lambda q: research(a, q, wiki.ENGINE),
     )
     add("web_bing", "alternative search on Bing", lambda q: research(a, q, "Bing"))
     add("web_google", "visible Google browser search", lambda q: research(a, q, net.GOOGLE))
