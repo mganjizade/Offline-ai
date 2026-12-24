@@ -852,7 +852,7 @@ private:
         preview->moveCursor(QTextCursor::Start);
         layout->addWidget(preview, 1);
         auto note = label(
-            web ? "عبارت بالا به DuckDuckGo فرستاده می‌شود. در صورت وجود اطلاعات خصوصی درخواست را رد "
+            web ? "عبارت بالا به موتور جست‌وجوی مشخص‌شده فرستاده می‌شود. در صورت وجود اطلاعات خصوصی درخواست را رد "
                   "کن."
             : calendar ? "دسترسی گوگل فقط در صورت انتخاب Google Calendar انجام "
                          "می‌شود."

@@ -167,3 +167,36 @@ class WebTests(unittest.TestCase):
         self.assertEqual(self.approvals.propose("سلام", "code"), {})
         self.assertIn("error", self.approvals.propose("/web token=mysecret", "code"))
         self.lookup.assert_not_called()
+
+    def test_second_provider_needs_fresh_consent(self):
+        self.lookup.side_effect = tools.SearchError("challenge")
+        plan = self.approvals.propose("قیمت B650", "code")
+        result = self.approvals.decide(plan["token"], True)
+        retry = result["retry"]
+        self.assertIn("challenge", result["note"])
+        self.assertEqual(retry["engine"], "Bing")
+        self.assertNotEqual(retry["token"], plan["token"])
+        self.approvals.decide(retry["token"], False)
+        self.approvals.decide(retry["token"], True)
+        self.lookup.assert_called_once_with("قیمت B650")
+
+    def test_failed_second_search_offers_manual_input(self):
+        self.lookup.side_effect = tools.SearchError("unavailable")
+        plan = self.approvals.propose("/web B650", "code")
+        retry = self.approvals.decide(plan["token"], True)["retry"]
+        manual = self.approvals.decide(retry["token"], True)
+        self.assertEqual(manual["manual"], "B650")
+        self.assertEqual(self.lookup.call_count, 2)
+        self.lookup.assert_called_with("B650", "Bing")
+
+    def test_challenge_and_irrelevant_results(self):
+        with self.assertRaisesRegex(tools.SearchError, "تأیید انسانی"):
+            tools.parse_page("DuckDuckGo", "query", '<div class="anomaly-modal">challenge</div>')
+        page = '<li class="b_algo"><h2><a href="https://example.org">قیمت طلا</a></h2><div class="b_caption"><p>نرخ ارز</p></div></li>'
+        with self.assertRaisesRegex(tools.SearchError, "تطابق"):
+            tools.parse_page("Bing", "قیمت مادربرد ASUS B650", page)
+        matched = page.replace("طلا", "مادربرد ASUS B650")
+        self.assertEqual(
+            tools.parse_page("Bing", "قیمت B650", page + matched),
+            [["https://example.org", "قیمت مادربرد ASUS B650", "نرخ ارز"]],
+        )

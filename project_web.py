@@ -40,23 +40,32 @@ class Approvals:
             return {}
         if harness.sensitive(query):
             return {"error": "عبارت حساس یا طولانی است. با /web عبارت کوتاه و عمومی بنویسید."}
+        return self.issue(query, "DuckDuckGo")
+
+    def issue(self, query, engine):
         token = secrets.token_urlsafe(32)
         with self.lock:
             now = time.monotonic()
             self.pending = {k: v for k, v in self.pending.items() if v[1] > now}
             if len(self.pending) >= 128:
                 self.pending.pop(next(iter(self.pending)))
-            self.pending[token] = (query, now + 180)
-        return {"query": query, "token": token}
+            self.pending[token] = (query, now + 180, engine)
+        return {"query": query, "token": token, "engine": engine}
 
     def decide(self, token, yes):
         with self.lock:
-            query, expires = self.pending.pop(token, ("", 0))
+            query, expires, engine = self.pending.pop(token, ("", 0, ""))
         if not query or expires <= time.monotonic() or yes is not True:
             return {"context": harness.UNAVAILABLE, "note": "جست‌وجو لغو شد یا مهلت تأیید گذشت."}
         notes = []
-        context = harness.approved_context(query, notes.append)
-        return {"context": context, "note": "\n".join(notes)}
+        context = harness.approved_context(query, notes.append, engine)
+        result = {"context": context, "note": "\n".join(notes)}
+        if context == harness.UNAVAILABLE:
+            if engine == "DuckDuckGo":
+                result["retry"] = self.issue(query, "Bing")
+            else:
+                result["manual"] = query
+        return result
 
 
 class Gateway(BaseHTTPRequestHandler):
