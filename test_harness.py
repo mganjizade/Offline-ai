@@ -128,3 +128,42 @@ class HarnessTests(unittest.TestCase):
             self.assertEqual(cal.access(), "fake")
             self.assertEqual(exchange.call_count, 1)
             self.assertEqual((cal.directory() / "google-token.json").stat().st_mode & 0o777, 0o600)
+
+
+class WebTests(unittest.TestCase):
+    def setUp(self):
+        from project_web import Approvals
+
+        self.approvals = Approvals()
+        self.lookup = self.enterContext(
+            patch.object(
+                tools, "fetch", return_value=[["https://example.org", "demo", "fixture only"]]
+            )
+        )
+
+    def test_price_needs_one_consent_per_request(self):
+        question = "برو مادربورد نمونه رو قیمتشو پیدا کن"
+        pending = self.approvals.propose(question, "code")
+        self.assertEqual(pending["query"], question)
+        self.lookup.assert_not_called()
+        result = self.approvals.decide(pending["token"], True)
+        self.assertIn("fixture only", result["context"])
+        self.assertIn("https://example.org", result["note"])
+        self.approvals.decide(pending["token"], True)
+        self.lookup.assert_called_once_with(question)
+
+    def test_no_web_on_dismiss_unknown_token_or_expiry(self):
+        self.approvals.decide("wrong", True)
+        for choice in (False, None, "true", 1):
+            token = self.approvals.propose("/web demo", "code")["token"]
+            self.approvals.decide(token, choice)
+            self.approvals.decide(token, True)
+        token = self.approvals.propose("/web demo", "code")["token"]
+        with patch("project_web.time.monotonic", return_value=float("inf")):
+            self.approvals.decide(token, True)
+        self.lookup.assert_not_called()
+
+    def test_plain_chat_and_private_query(self):
+        self.assertEqual(self.approvals.propose("سلام", "code"), {})
+        self.assertIn("error", self.approvals.propose("/web token=mysecret", "code"))
+        self.lookup.assert_not_called()

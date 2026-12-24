@@ -8,7 +8,7 @@ mkdir -p .cache/desktop "$(dirname "$dest")"
 stage=$(mktemp -d "$PWD/.cache/desktop/engine.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 mkdir -p "$stage"/{.cache/tiktoken,agents,examples,.aider-env}
-cp -p ai ask local_aider.py desktop_io.py project_*.py models.ini downloads.json embedding.json vulkan.json \
+cp -p ai ask local_aider.py desktop_io.py project_*.py project_web.js models.ini downloads.json embedding.json vulkan.json \
       setup.sh install.py check.sh up.sh down.sh status.sh aider-requirements.txt "$stage/"
 cp -p agents/{code,general,qt,kernel,yocto}.md "$stage/agents/"
 cp -p examples/work.md "$stage/examples/"

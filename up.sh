@@ -2,8 +2,17 @@
 set -euo pipefail
 cd "$(dirname "$(realpath "$0")")"
 unit=mtg-local-ai.service
+web=mtg-local-ai-web.service
 url=http://127.0.0.1:8080
 systemctl --user show-environment >/dev/null
+if systemctl --user is-active --quiet "$unit"; then
+    pid=$(systemctl --user show -p MainPID --value "$unit")
+    if ! grep -Fxqz '18080' "/proc/$pid/cmdline"; then
+        echo 'Previous server is still running. After ongoing chats finish run ./down.sh and ./up.sh to enable browser search.' >&2
+        curl --noproxy '*' -fsS "$url/health"
+        exit
+    fi
+fi
 if ! systemctl --user is-active --quiet "$unit"; then
     [[ -x runtime/llama-server ]] || { echo "Run ./install.py first" >&2; exit 1; }
     runtime=runtime
@@ -28,17 +37,23 @@ if ! systemctl --user is-active --quiet "$unit"; then
     systemd-run --user --collect --unit="$unit" --working-directory="$PWD" \
         --property=Type=exec --property=TimeoutStopSec=30 \
         --setenv="LD_LIBRARY_PATH=$PWD/$runtime" \
-        "$PWD/$runtime/llama-server" --host 127.0.0.1 --port 8080 \
+        "$PWD/$runtime/llama-server" --host 127.0.0.1 --port 18080 \
         --models-preset "$PWD/models.ini" --models-max 1 --offline --cors-origins localhost \
         -c 16384 -np 1 -t 10 -ngl "$layers"
 fi
+if ! systemctl --user is-active --quiet "$web"; then
+    systemd-run --user --collect --unit="$web" --working-directory="$PWD" \
+        --property=Type=exec --property="BindsTo=$unit" --property="After=$unit" \
+        /usr/bin/python3 -I "$PWD/project_web.py"
+fi
 for i in {1..60}; do
     systemctl --user is-active --quiet "$unit" || break
+    systemctl --user is-active --quiet "$web" || break
     if curl --noproxy '*' -fs --max-time 2 "$url/health" >/dev/null; then
         echo "Local AI: $url"
         exit 0
     fi
     sleep 0.5
 done
-journalctl --user -u "$unit" -n 25 --no-pager >&2
+journalctl --user -u "$unit" -u "$web" -n 25 --no-pager >&2
 exit 1

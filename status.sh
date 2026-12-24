@@ -10,3 +10,4 @@ for file,url,total,_ in json.load(open("downloads.json")) + [json.load(open("emb
     print(f'{p.name}: {100*size/total:.1f}% ({size/1e9:.2f}/{total/1e9:.2f} GB)'+(' installed' if ready else ' pending'))
 PY
 systemctl --user is-active mtg-local-ai.service || true
+echo "Browser gateway: $(systemctl --user is-active mtg-local-ai-web.service || true)"
