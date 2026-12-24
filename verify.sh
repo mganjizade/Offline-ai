@@ -32,5 +32,8 @@ if P('.git').exists():
 print('Source checks passed')
 PY
 python3 -m unittest test_project_review test_project_memory test_project_tools test_release test_desktop test_harness >/dev/null
+if command -v node >/dev/null && node -e 'process.exit(typeof Response?.json === "function" ? 0 : 1)' 2>/dev/null; then
+    node test_web.js
+fi
 ./ai --help >/dev/null
 ./ask --help >/dev/null

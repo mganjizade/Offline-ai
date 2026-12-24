@@ -130,6 +130,15 @@
     if (!box.querySelector("a")) setTimeout(() => box.remove(), 22000);
   }
 
+  // Keep only the last successful lookup in this tab. Never send the chat
+  // transcript to a provider. Follow-ups are answered from the original text.
+  let recent;
+  const followUp = /^(?:(?:خب|خوب|پس|حالا|باشه|لطفا) )*(?:چیا هستن(?:د)?|چیا بودن|چی هستن(?:د)?|کدوما(?: هستن)?|کدامند|کدوم بهتره|کدومشون بهتره|اسم(?:اشون| هاشون|شون)(?: رو)? (?:بگو|بده|بنویس)|لیست(?:شون)?(?: رو)? (?:کن|بده)|مقایسه(?: شون)? کن|بیشتر توضیح بده|ادامه بده|what are they|list them|compare them)$/i;
+  function textOf(turn) {
+    return Array.isArray(turn.content)
+      ? turn.content.filter(p => p.type === "text").at(-1)?.text : turn.content;
+  }
+
   window.fetch = async function(input, init) {
     const url = new URL(input instanceof Request ? input.url : input, location.href);
     if (url.origin !== location.origin || !/\/chat\/completions\/?$/.test(url.pathname))
@@ -142,9 +151,37 @@
     const parts = Array.isArray(last.content) ? last.content.filter(p => p.type === "text") : [];
     const message = parts.length ? parts.at(-1).text : last.content;
     if (typeof message !== "string" || !message.trim() || message.length > 5000) return send(req);
+    const turns = data.messages.filter(m => m.role === "user");
+    const previous = turns.at(-2);
+    const short = followUp.test(message.replace(/[،,.؟?!\s\u200c]+/g, " ").trim());
+    const route = location.pathname + location.search + location.hash;
+    if (recent && (recent.route !== route || Date.now() >= recent.until)) recent = undefined;
+    const reuse = short && recent && recent.count === turns.length - 1 &&
+      textOf(previous) === recent.last;
+    function answer(evidence) {
+      const enriched = evidence + "\n\nUser request:\n" + message;
+      if (parts.length) parts.at(-1).text = enriched;
+      else last.content = enriched;
+      return send(new Request(req, {body:JSON.stringify(data)}));
+    }
+    if (reuse) {
+      recent.count++;
+      recent.last = message;
+      const result = recent.result;
+      notice(result.note.replace("منابع جست‌وجو", "منابع جست‌وجوی قبلی"), result.products, result.excerpts);
+      return answer(result.context + "\nAnswer this follow-up using the earlier excerpts and citations. " +
+        "No new lookup was made. Do not claim you lack sources. Previous request: " + recent.topic);
+    }
+    recent = undefined;
     let context = "No web search was completed. Do not claim current prices or live results.";
     try {
-      const plan = await local("propose", {message,model:data.model}, req.signal);
+      // When the page was reloaded, recover an explicit public lookup locally.
+      // The exact proposed query still needs fresh consent.
+      const prior = short && previous && textOf(previous);
+      const topic = typeof prior === "string" && prior.length <= 220 &&
+        /^(?:\/web\s|\/google\s|\/torob\s)|پیدا(?:شون|ش)?\s+کن|سرچ کن|جست‌وجو کن/i.test(prior)
+        ? prior : message;
+      const plan = await local("propose", {message:topic,model:data.model}, req.signal);
       if (plan.error) notice(plan.error);
       else if (!plan.token) return send(req);
       else {
@@ -169,14 +206,15 @@
         }
         notice(result.note,result.products,result.excerpts);
         context = result.context;
+        if (result.excerpts?.length || result.note.startsWith("منابع جست‌وجو")) {
+          recent = {route, count:turns.length, last:message, topic, result, until:Date.now()+900000};
+          if (topic !== message) context += "\nPrevious request: " + topic;
+        }
       }
     } catch (e) {
       if (req.signal.aborted) throw e;
       notice("ارتباط با ابزار جست‌وجو برقرار نشد.");
     }
-    const enriched = context + "\n\nUser request:\n" + message;
-    if (parts.length) parts.at(-1).text = enriched;
-    else last.content = enriched;
-    return send(new Request(req, {body:JSON.stringify(data)}));
+    return answer(context);
   };
 })();

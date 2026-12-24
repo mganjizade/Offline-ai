@@ -551,3 +551,45 @@ class WebDateTests(unittest.TestCase):
                     value,
                     "۴ تیر (۴ ژوئیه) ⚠️ این دو تاریخ معادل نیستند. و تاریخ **۲۱ خرداد ۱۴۰۵** و ۲۵ خرداد [1] و ۱۱ ژوئن ۲۰۲۶",
                 )
+
+
+class CatalogTests(unittest.TestCase):
+    def test_public_model_request(self):
+        with patch("project_agents.chat") as classify:
+            for question in (
+                "مدل های sdr تو دنیا چیا هستن پیداش کن",
+                "انواع مدل‌های SDR رو بگو؟",
+                "مدل‌های رادیوی نرم‌افزاری SDR",
+            ):
+                self.assertEqual(tools.proposal(question, "code")[0], tools.SDR_HARDWARE)
+            self.assertEqual(tools.proposal("مدل های SDR بدون اینترنت", "code")[0], "")
+            self.assertEqual(tools.proposal("/web SDR sales models", "code")[0], "SDR sales models")
+            other = "مدل های لپتاپ تو دنیا چیا هستن پیداش کن"
+            self.assertEqual(tools.proposal(other, "code")[0], other)
+            classify.assert_not_called()
+        for topic in [
+            "کارشناس فروش SDR",
+            "مدل های SDR در فروش",
+            "مدل های SDR تا ۳ میلیون",
+            "SDR چیست؟",
+        ]:
+            self.assertFalse(tools.hardware_catalog(topic))
+
+    def test_irrelevant_results_do_not_reach_model(self):
+        notes = []
+        unrelated = ["https://example.org/sdr", "SDR", "sales development representative"]
+        hardware = ["https://example.org/radios", "Software Defined Radio", "ExampleBoard"]
+        with patch.object(tools, "fetch", side_effect=[[unrelated], [unrelated, hardware]]):
+            self.assertEqual(
+                tools.approved_context(tools.SDR_HARDWARE, notes.append, "Parallel MCP"),
+                tools.UNAVAILABLE,
+            )
+            excerpts = []
+            result = tools.approved_context(
+                tools.SDR_HARDWARE, notes.append, "Parallel MCP", excerpts=excerpts
+            )
+            self.assertIn("رادیوی نرم‌افزاری", result)
+            self.assertIn("ExampleBoard", result)
+            self.assertNotIn("sales", result)
+            self.assertEqual(excerpts, ["ExampleBoard"])
+            self.assertIn("[1] Software Defined Radio", notes[-1])
