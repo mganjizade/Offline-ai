@@ -14,6 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 import project_harness as harness
+import project_dates
 
 MODELS = configparser.ConfigParser(interpolation=None)
 MODELS.read(ROOT / "models.ini")
@@ -139,6 +140,12 @@ class Gateway(BaseHTTPRequestHandler):
                     if k.lower() not in ("if-none-match", "if-modified-since", "accept-encoding")
                 }
                 headers["Accept-Encoding"] = "gzip"
+            known = None
+            if self.command == "POST" and self.path.split("?")[0].endswith("/chat/completions"):
+                known = project_dates.evidence_dates(body)
+                if known is not None:
+                    headers = {k: v for k, v in headers.items() if k.lower() != "accept-encoding"}
+                    headers["Accept-Encoding"] = "identity"
             conn.request(self.command, self.path, body, headers)
             res = conn.getresponse()
             patch = (
@@ -153,8 +160,17 @@ class Gateway(BaseHTTPRequestHandler):
                 html = html.replace(
                     b"<head>", b'<head><script id="offline-web-search">' + SCRIPT + b"</script>", 1
                 )
+            filtered = (
+                known is not None and res.status == 200 and not res.getheader("Content-Encoding")
+            )
+            streaming = filtered and res.headers.get_content_type() == "text/event-stream"
+            answer = None
+            if filtered and res.headers.get_content_type() == "application/json":
+                answer = project_dates.completion(res.read(), known)
             self.send_response(res.status)
             for key, val in res.getheaders():
+                if key.lower() == "content-length" and (streaming or answer is not None):
+                    continue
                 if key.lower() in HOP or (
                     patch
                     and key.lower()
@@ -166,10 +182,17 @@ class Gateway(BaseHTTPRequestHandler):
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(len(html)))
                 self.send_header("X-Frame-Options", "DENY")
+            if answer is not None:
+                self.send_header("Content-Length", str(len(answer)))
             self.end_headers()
             started = True
             if patch:
                 self.wfile.write(html)
+            elif streaming:
+                for line in project_dates.stream(res, known):
+                    self.wfile.write(line)
+            elif answer is not None:
+                self.wfile.write(answer)
             else:
                 while chunk := res.read1(65536):
                     self.wfile.write(chunk)

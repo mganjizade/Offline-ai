@@ -406,3 +406,78 @@ class ParallelTests(unittest.TestCase):
             client.fetch.side_effect = TimeoutError
             self.assertEqual(m.lookup("test", None)[0][2], "sample")
             client.search.assert_called_once()
+
+
+class WebDateTests(unittest.TestCase):
+    def evidence(self, excerpt):
+        import project_dates as dates
+
+        with patch.object(
+            tools, "fetch", return_value=[["https://a.org", "article (2026-06-11)", excerpt]]
+        ):
+            context = tools.approved_context("calendar", lambda s: None, "Parallel MCP")
+        body = json.dumps({"messages": [{"role": "user", "content": context}]}).encode()
+        return dates.evidence_dates(body)
+
+    def test_calendar_boundaries(self):
+        import project_dates as dates
+        from datetime import date
+
+        for civil, solar in [
+            (date(2025, 3, 20), (1403, 12, 30)),
+            (date(2025, 3, 21), (1404, 1, 1)),
+            (date(2026, 6, 11), (1405, 3, 21)),
+            (date(2026, 1, 1), (1404, 10, 11)),
+        ]:
+            self.assertEqual(dates.jalali(civil), solar)
+            self.assertEqual(dates.gregorian(*solar), civil)
+        with self.assertRaises(ValueError):
+            dates.gregorian(1404, 12, 30)
+
+    def test_excerpts_not_publication_or_today(self):
+        import project_dates as d
+
+        known = self.evidence("۱۱ ژوئن | ۲۱ خرداد")
+        self.assertEqual(known, set())
+        self.assertEqual(d.correct("۲۱ خرداد ۲۰۲۶ (۱۱ ژوئن) [1]", known), "۲۱ خرداد (۱۱ ژوئن) [1]")
+        self.assertEqual(
+            d.correct("۲۱ خرداد ۱۴۰۵ و ۱۱ ژوئن ۲۰۲۶", known), "۲۱ خرداد ۱۴۰۵ و ۱۱ ژوئن ۲۰۲۶"
+        )
+        self.assertIsNone(d.evidence_dates(b'{"messages":[]}'))
+
+    def test_complete_source_and_json(self):
+        import project_dates as d
+
+        for text in ["2026-06-11", "۱۱ ژوئن ۲۰۲۶", "۲۱ خرداد ۱۴۰۵", "۱۴۰۵/۰۳/۲۱"]:
+            known = self.evidence(text)
+            raw = json.dumps(
+                {"choices": [{"message": {"content": "۲۱ خرداد ۲۰۲۶ و 11 ژوئن 1405"}}]}
+            )
+            result = json.loads(d.completion(raw, known))
+            self.assertEqual(
+                result["choices"][0]["message"]["content"], "۲۱ خرداد ۱۴۰۵ و 11 ژوئن 2026"
+            )
+
+    def test_stream_split_dates(self):
+        import project_dates as d
+
+        known = self.evidence("2026-06-11")
+        text = "تاریخ **۲۱ خرداد ۲۰۲۶** و ۲۵ خرداد ۲۰۲۶ [1] و ۱۱ ژوئن ۱۴۰۵"
+
+        def chunk(part, stop=None):
+            return (
+                b"data: "
+                + json.dumps(
+                    {"choices": [{"delta": {"content": part}, "finish_reason": stop}]}
+                ).encode()
+                + b"\n"
+            )
+
+        for pieces in [list(text)] + [[text[:i], text[i:]] for i in range(len(text))]:
+            for stop in [[], [chunk("", "stop")]]:
+                lines = [chunk(p) for p in pieces] + stop + [b"data: [DONE]\n"]
+                output = list(d.stream(lines, known))
+                value = "".join(
+                    json.loads(line[5:])["choices"][0]["delta"]["content"] for line in output[:-1]
+                )
+                self.assertEqual(value, "تاریخ **۲۱ خرداد ۱۴۰۵** و ۲۵ خرداد [1] و ۱۱ ژوئن ۲۰۲۶")
