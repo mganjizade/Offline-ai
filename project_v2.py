@@ -236,7 +236,20 @@ List specific unsupported claims, citation or unit errors, omissions and conflic
 
 
 def catalog_intent(question, history):
+    question = research.subject(question.removeprefix("/web "), history)
+    normalized = research.normalize(question)
+    if (
+        research.NO_SEARCH.search(question)
+        or research.PRIVATE.search(question)
+        or re.search(r"فروش|بازاریابی|sales|مالی|صندوق بین", normalized)
+    ):
+        return False
     if hardware_catalog(question):
+        return True
+    topic = research.public_topic(question)
+    if re.fullmatch(r"(?:رادیو(?:ی)?(?: نرم افزاری)? )?sdr(?: رادیو)?", topic) and (
+        research.DISCOVER.search(normalized) or research.PRODUCT.search(normalized)
+    ):
         return True
     # Short replies can complete the immediately preceding product question.
     radio = re.fullmatch(
@@ -285,6 +298,7 @@ class Agent:
         self.offline = offline
         self.team = team
         self.tools = {}
+        self.provider_retry = {}
         self.discover = None
         self.reset()
 
@@ -492,22 +506,24 @@ class Agent:
         d = job.data
         self.emit("plan", "بررسی درخواست و سابقهٔ همین گفتگو")
         history, old = self.memory.recall(question) if self.memory else ([], [])
+        followup = research.MODEL_REPLY.fullmatch(research.normalize(question))
+        resolved = research.subject(question, history)
         if (
             old
             and not re.fullmatch(r"/browse(?:r)?\s+S\d+", question)
             and not research.FOLLOW.search(question)
             and not (
-                research.terms(question) & research.terms(" ".join(s.get("text", "") for s in old))
+                research.terms(resolved) & research.terms(" ".join(s.get("text", "") for s in old))
             )
         ):
             old = []
+        if question.startswith("/web ") or (not followup and catalog_intent(question, history)):
+            old = []
         if old and not self.sources:
-            self.sources = old
+            self.sources = list(old)
             self.previous = [r["id"] for r in old]
             self.emit("memory", "منابع قبلی در دسترس‌اند")
-        if self.offline or re.search(
-            r"بدون (اینترنت|وب|سرچ)|سرچ نکن|آفلاین|do not search|offline", question, re.I
-        ):
+        if self.offline or research.NO_SEARCH.search(research.normalize(question)):
             self.offline = True
             self.blocked.update(n for n, t in self.tools.items() if t.network)
         elif self.discover and not question.startswith(("/note", "/history", "/runs")):
@@ -525,6 +541,12 @@ class Agent:
             self.emit(
                 "plan",
                 f"بررسی پروژه · {self.work.branch} · {len(self.workspace['paths'])} مسیر اولیه",
+            )
+        if self.catalog and followup and old:
+            self.emit("plan", "برای ادامهٔ همین موضوع از منابع قبلی استفاده می‌کنم.")
+        elif self.catalog:
+            self.emit(
+                "plan", "درخواست معرفی مدل‌های رادیوی نرم‌افزاری است. جست‌وجو به تأیید نیاز دارد."
             )
         forced = question.split(maxsplit=1)
         direct = forced[0].removeprefix("/")
@@ -554,7 +576,16 @@ class Agent:
             name = "plan"
             try:
                 if i == 0 and question.startswith("/") and direct in self.tools:
-                    action = {"action": direct, "input": forced[1] if len(forced) > 1 else ""}
+                    action = {
+                        "action": direct,
+                        "input": SDR_HARDWARE
+                        if direct == "web" and self.catalog
+                        else forced[1]
+                        if len(forced) > 1
+                        else "",
+                    }
+                elif i == 0 and self.catalog and followup and old:
+                    action = {"action": "finish", "input": ""}
                 elif i == 0 and self.catalog:
                     action = {"action": "web", "input": SDR_HARDWARE}
                 elif (
@@ -568,6 +599,11 @@ class Agent:
                 name, arg = action["action"], action["input"]
                 if not isinstance(name, str) or not isinstance(arg, str):
                     raise ValueError("Bad tool action")
+                if i == 0 and name == "web" and not self.catalog and not question.startswith("/"):
+                    self.emit(
+                        "plan",
+                        "برای این سؤال اطلاعات عمومی وب لازم است. عبارت را پیش از ارسال بررسی کن.",
+                    )
                 if name == "finish":
                     break
                 if name == "clarify":
@@ -629,11 +665,15 @@ class Agent:
                 job.save("observed", step=i + 1)
                 if (
                     name.startswith("web")
-                    and self.grants
-                    and not self.sources
-                    and ("403" in detail or "CAPTCHA" in detail.upper() or self.catalog)
+                    and "web" in self.grants
+                    and (
+                        name == "web"
+                        or "403" in detail
+                        or "CAPTCHA" in detail.upper()
+                        or self.catalog
+                    )
                 ):
-                    final = "اجازهٔ جست‌وجو ثبت شد اما دریافت نتایج کامل نشد. " + detail
+                    final = "اجازهٔ جست‌وجو ثبت شد اما نتیجهٔ قابل استفاده دریافت نشد.\n" + detail
                     break
                 if i == 0 and question.startswith("/") and direct in self.tools:
                     final = detail
@@ -684,12 +724,10 @@ class Agent:
             job.save("writing", step=d["steps"])
         context = self.context(question, history)
         if not final:
-            if (
-                self.catalog
-                and self.records
-                and self.records[-1]["success"]
-                and self.records[-1]["tool"].startswith("web")
-            ):
+            if resolved != question and self.sources:
+                context["request"] = resolved
+                context["history"] = []
+            if self.catalog and self.sources:
                 context["history"] = []
                 context["request"] = (
                     "چند مدل رادیوی نرم‌افزاری SDR از همین منابع نام ببر. فقط نام مدل و شمارهٔ منبع را بنویس. نیازی به سؤال بیشتر نیست."
@@ -740,6 +778,8 @@ class Agent:
                 return m[0]
 
             final = re.sub(r"\[(S\d+)\]", reference, final)
+            if self.catalog:
+                final = research.merge_catalog_lines(final)
             if any(
                 r["success"] and r["tool"].startswith(("web", "browse")) for r in self.records
             ) and not re.search(r"\[S\d+\]", final):

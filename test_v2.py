@@ -379,8 +379,9 @@ for line in sys.stdin:
             self.assertIn("HTTP 403", answer)
             self.assertIn("ثبت شد", answer)
             self.assertNotIn("رد شد", answer)
-            self.confirm.assert_called_once()
-            send.assert_called_once()
+            self.assertEqual(self.confirm.call_count, 2)
+            self.assertEqual(send.call_count, 2)
+            self.assertIn("Bing", answer)
 
     def test_radio_denied_and_offline(self):
         self.confirm.return_value = False
@@ -580,3 +581,109 @@ for line in sys.stdin:
                 bench.recommend(["code", "general", "code-uncensored"], "ollama", report, 8192),
                 "general",
             )
+
+    def test_sdr_transcript_with_403_and_approved_alternative(self):
+        query = t.web.SDR_HARDWARE
+        rows = [["https://example.org/radio", "Software Defined Radio", "RTL-SDR and HackRF One"]]
+        for question in (
+            "رادیو sdr رو برام پیدا کن",
+            "چند مدل میخوام",
+            "چند مدل می‌خوام",
+            "/web چند مدل رادیو sdr میخوام",
+        ):
+            with (
+                self.subTest(question=question),
+                patch.object(t.net, "default_engine", return_value="Parallel MCP"),
+                patch.object(
+                    t.web, "fetch", side_effect=[t.web.SearchError("HTTP 403"), rows]
+                ) as send,
+            ):
+                a = self.make("HackRF One [S1]", verify=False)
+                a.memory.clear()
+                a.memory.save("رادیو sdr رو برام پیدا کن", "لطفاً اطلاعات بیشتری بده", [])
+                self.confirm.reset_mock()
+                self.assertIn("HackRF", a.run(question))
+                self.assertEqual(
+                    [x.args for x in send.call_args_list],
+                    [(query, "Parallel MCP"), (query, "Bing")],
+                )
+                self.assertEqual(self.confirm.call_count, 2)
+                self.assertIn("HTTP 403", self.confirm.call_args.args[1])
+                self.assertIn("Bing", self.confirm.call_args.args[1])
+                self.assertNotIn("اطلاعات بیشتری", self.confirm.call_args.args[1])
+
+    def test_declined_alternative_and_offline(self):
+        self.confirm.side_effect = [True, False]
+        with patch.object(t.web, "fetch", side_effect=t.web.SearchError("HTTP 403")) as send:
+            a = self.make(verify=False)
+            text = a.run("رادیو SDR رو برام پیدا کن")
+            self.assertIn("403", text)
+            self.assertIn("جایگزین اجرا نشد", text)
+            send.assert_called_once()
+            self.assertEqual(self.confirm.call_count, 2)
+            self.confirm.reset_mock()
+            for phrase in ("بدون جستجو", "جست‌وجو نکن", "سرچ نکن", "بدون اینترنت"):
+                self.make(step("finish"), "محلی", verify=False).run(
+                    phrase + " چند مدل SDR معرفی کن"
+                )
+            self.confirm.assert_not_called()
+            send.assert_called_once()
+
+    def test_reuse_successful_sdr_evidence(self):
+        a = self.make("RTL-SDR [S1]", verify=False)
+        a.memory.save(
+            "رادیو sdr رو برام پیدا کن",
+            "نتیجه",
+            [
+                dict(
+                    id="S1",
+                    title="SDR",
+                    url="https://example.org",
+                    text="[S1] SDR hardware RTL-SDR",
+                )
+            ],
+        )
+        with patch.object(t.web, "fetch") as send:
+            self.assertIn("RTL-SDR", a.run("چند مدل میخوام"))
+            send.assert_not_called()
+            self.confirm.assert_not_called()
+            self.assertTrue(a.model.call_args.args[1]["sources"])
+
+    def test_non_radio_intent_and_privacy(self):
+        import project_v2_research as r
+
+        for q in [
+            "هدفون سونی رو برام پیدا کن",
+            "چند مدل دوربین فوجی میخوام",
+            "چند مدل گیرنده GPS می‌خوام",
+        ]:
+            self.assertEqual(r.route(q, [], [], False)["action"], "web")
+            self.assertEqual(
+                r.route("چند مدل میخوام", [dict(question=q)], [], False)["action"], "web"
+            )
+        for q in [
+            "فایل پروژه رو پیدا کن",
+            "بدون اینترنت رادیو SDR رو برام پیدا کن",
+            "تعریف کلاس Session در کدها کجاست؟",
+        ]:
+            self.assertNotEqual((r.route(q, [], [], False) or {}).get("action"), "web")
+        self.assertEqual(r.route("چند مدل میخوام", [], [], False)["action"], "clarify")
+
+    def test_blocked_provider_cooldown_requires_new_permission(self):
+        a = self.make(verify=False)
+        with patch.object(t.web, "fetch", side_effect=t.web.SearchError("HTTP 403")) as send:
+            a.run("رادیو SDR رو برام پیدا کن")
+            self.assertEqual(send.call_count, 2)
+            self.confirm.return_value = False
+            a.run("رادیو SDR رو برام پیدا کن")
+            self.assertIn("Bing", self.confirm.call_args.args[1])
+            self.assertEqual(send.call_count, 2)
+            self.assertEqual(self.confirm.call_count, 3)
+
+    def test_catalog_duplicates_preserve_sources(self):
+        from project_v2_research import merge_catalog_lines
+
+        self.assertEqual(
+            merge_catalog_lines("Airspy Mini [S1]\nAirspy Mini [S2]\nAirspy HF+ [S3]"),
+            "Airspy Mini [S1] [S2]\nAirspy HF+ [S3]",
+        )

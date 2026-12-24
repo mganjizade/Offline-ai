@@ -24,6 +24,7 @@ def server(args, make):
     guard = threading.Lock()
     active = {}
     latest = {}
+    provider_retry = {}
     available = getattr(
         args, "available", [m for m in MODELS.sections() if (HOME / MODELS[m]["model"]).exists()]
     )
@@ -213,6 +214,7 @@ def server(args, make):
                 try:
                     emit("start", opts.model)
                     agent = make(opts, emit, confirm, clients)
+                    agent.provider_retry = provider_retry
                     if getattr(opts, "engine", "") == "ollama" and hasattr(agent, "model"):
                         agent.model.stream = emit
                     if data["question"] == "/clear":

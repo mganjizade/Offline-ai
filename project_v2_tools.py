@@ -6,6 +6,7 @@ import math
 import operator
 import re
 import shlex
+import time
 import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -332,7 +333,7 @@ def sources(a, rows):
     return "\n".join(output)
 
 
-def research(a, query, engine):
+def research(a, query, engine, *, alternate=False):
     query = web.printable(query)
     if (
         not query
@@ -343,9 +344,43 @@ def research(a, query, engine):
         raise ValueError("Public query only, max 220 characters")
     if a.web_count >= 3:
         raise ValueError("Search budget exhausted")
-    a.permit("web", web.approval_preview(query, engine))
-    a.web_count += 1
-    return sources(a, list(order(web.fetch(query, engine), query)))
+    engines = [engine]
+    if alternate and engine in (parallel.ENGINE, net.BRAVE):
+        engines.append("Bing")
+        if time.monotonic() < a.provider_retry.get(engine, 0):
+            a.emit("plan", f"{engine} اخیراً دسترسی را رد کرد. برای استفاده از Bing اجازه می‌گیرم.")
+            engines = ["Bing"]
+    errors = []
+    for provider in engines:
+        if a.web_count >= 3:
+            errors.append("سقف سه جست‌وجو در این نوبت پر شد.")
+            break
+        preview = web.approval_preview(query, provider)
+        if errors:
+            preview = errors[-1] + "\n\nبرای جست‌وجوی جایگزین اجازهٔ جداگانه لازم است.\n" + preview
+        try:
+            a.permit("web", preview)
+        except PermissionError as exc:
+            if not errors:
+                raise
+            raise PermissionError(errors[-1] + "\nجست‌وجوی جایگزین اجرا نشد. " + str(exc)) from exc
+        a.web_count += 1
+        if a.job:
+            a.job.save("executing")
+        try:
+            rows = list(order(web.fetch(query, provider), query))
+            if not rows:
+                raise web.SearchError("نتیجهٔ مرتبط و قابل خواندن پیدا نشد.")
+        except (web.SearchError, subprocess.SubprocessError, OSError, ValueError) as exc:
+            detail = str(exc) if isinstance(exc, web.SearchError) else "دریافت نتایج کامل نشد."
+            if alternate and provider == engine and re.search(r"HTTP (401|403|429)\b", detail):
+                a.provider_retry[provider] = time.monotonic() + 600
+            errors.append(detail if detail.startswith(provider) else f"{provider} — {detail}")
+            a.emit("error", errors[-1])
+            continue
+        a.emit("plan", f"{provider} · {len(rows)} نتیجه برای بررسی")
+        return sources(a, rows)
+    raise web.SearchError("\n".join(errors))
 
 
 def browse(a, arg, visible=False):
@@ -468,7 +503,7 @@ def install(a):
     add(
         "web",
         "public research with sources, specific standalone query",
-        lambda q: research(a, q, net.default_engine()),
+        lambda q: research(a, q, net.default_engine(), alternate=True),
     )
     add("web_bing", "alternative search on Bing", lambda q: research(a, q, "Bing"))
     add("web_google", "visible Google browser search", lambda q: research(a, q, net.GOOGLE))
