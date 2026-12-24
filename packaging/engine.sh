@@ -8,11 +8,11 @@ mkdir -p .cache/desktop "$(dirname "$dest")"
 stage=$(mktemp -d "$PWD/.cache/desktop/engine.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 mkdir -p "$stage"/{.cache/tiktoken,agents,examples,.aider-env}
-cp -p ai ask local_aider.py desktop_io.py project_*.py project_web.js models.ini downloads.json embedding.json vulkan.json \
+cp -p ai ai2 project_v2.html ask local_aider.py desktop_io.py project_*.py project_web.js models.ini downloads.json embedding.json vulkan.json \
       setup.sh install.py check.sh up.sh down.sh status.sh aider-requirements.txt "$stage/"
 cp -p agents/{code,general,qt,kernel,yocto}.md "$stage/agents/"
 cp -p examples/work.md "$stage/examples/"
-for doc in README AGENT-FA MODELS-FA WORKFLOW-FA TRANSFER-FA DEVELOPMENT-FA DESKTOP-FA NPU-FA; do
+for doc in V2-FA README AGENT-FA MODELS-FA WORKFLOW-FA TRANSFER-FA DEVELOPMENT-FA DESKTOP-FA NPU-FA; do
     if [[ -f "$doc.md" ]]; then cp "$doc.md" "$stage/"; fi
 done
 token=.cache/tiktoken/9b5ad71b2ce5302211f9c61530b329a4922fc6a4

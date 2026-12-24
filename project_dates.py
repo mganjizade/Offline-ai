@@ -77,11 +77,16 @@ def evidence_dates(body):
     except (ValueError, TypeError, KeyError, AttributeError):
         return None
     evidence = content.rsplit(MARKER, 1)[1].split("\nEnd of evidence.", 1)[0]
+    return excerpt_dates(
+        line.split(" | ", 2)[-1]
+        for line in evidence.splitlines()
+        if re.match(r"^\[\d+\] [\w.-]+ \| ", line)
+    )
+
+
+def excerpt_dates(excerpts):
     known = set()
-    for line in evidence.splitlines():
-        if not re.match(r"^\[\d+\] [\w.-]+ \| ", line):
-            continue
-        excerpt = line.split(" | ", 2)[-1]
+    for excerpt in excerpts:
         for match in NAMED.finditer(excerpt):
             solar, month = MONTHS[match[2]]
             year = int(match[4])

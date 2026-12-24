@@ -5,7 +5,7 @@ for f in *.sh desktop/*.sh packaging/*.sh packaging/AppRun; do bash -n "$f"; don
 python3 - <<'PY'
 import configparser, json, pathlib, re, subprocess
 P = pathlib.Path
-for f in ['ask','ai','packaging/qt-libs.py',*P('.').glob('*.py')]:
+for f in ['ask','ai','ai2','packaging/qt-libs.py',*P('.').glob('*.py')]:
     compile(P(f).read_text(), str(f), 'exec')
 rows=json.loads(P('downloads.json').read_text())
 cfg=configparser.ConfigParser(interpolation=None)
@@ -31,9 +31,11 @@ if P('.git').exists():
         assert P(name).stat().st_size < 1_000_000,name
 print('Source checks passed')
 PY
-python3 -m unittest test_project_review test_project_memory test_project_tools test_release test_desktop test_harness >/dev/null
+python3 -m unittest test_project_review test_project_memory test_project_tools test_release test_desktop test_harness test_v2 >/dev/null
 if command -v node >/dev/null && node -e 'process.exit(typeof Response?.json === "function" ? 0 : 1)' 2>/dev/null; then
     node test_web.js
+    sed -n '/^<script>$/,/^<\/script>/p' project_v2.html | sed '1d;$d' | node --check
 fi
+./ai2 --help >/dev/null
 ./ai --help >/dev/null
 ./ask --help >/dev/null

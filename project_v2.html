@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Offline AI · 02</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#e8ebe9;background:#101415;font:15px/1.95 Tahoma,Arial,sans-serif;--mint:#9ae3c4;--line:#303839;--soft:#aab8b6}
+button,select,input,textarea{font:inherit;color:inherit;background:#1a2223;border:1px solid var(--line);border-radius:11px;padding:7px 14px;max-width:100%}button{cursor:pointer}button:hover,select:hover{border-color:var(--mint)}:focus-visible{outline:2px solid var(--mint);outline-offset:3px}button:disabled{opacity:.48;cursor:default}
+header,footer,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between;padding:15px 4vw;border-bottom:1px solid var(--line)}
+.brand{font:bold 20px Arial;letter-spacing:-.7px;display:flex;gap:10px;align-items:center}.logo{display:flex;align-items:center;gap:3px;border-radius:12px;padding:10px;background:var(--mint);height:36px}.logo i{width:3px;height:12px;background:#152f26;border-radius:4px}.logo i:nth-child(2){height:21px}
+small,.muted,label{color:var(--soft);font-size:13px}b, a{color:var(--mint)}a{display:block;overflow-wrap:anywhere}#root{font:12px monospace;direction:ltr;overflow-wrap:anywhere}
+main{width:min(1360px,94%);margin:auto;display:grid;grid-template-columns:300px minmax(0,1fr);height:calc(100dvh - 82px)}
+aside{border-left:1px solid var(--line);padding:26px 8px 18px 22px;overflow:auto}aside input[type=text],select{width:100%;margin-bottom:10px}input{accent-color:var(--mint)}
+h2{font-size:15px;margin:12px 0 6px}hr{border:none;border-top:1px solid var(--line);margin:22px 0}
+section{min-width:0;display:flex;flex-direction:column;max-width:900px;margin:0 auto;width:100%;padding:0 4% 24px;min-height:0}
+#chat{overflow:auto;flex:1;padding:20px 4px}#intro{max-width:640px;margin:10vh auto 20px}h1{font-size:clamp(25px,3vw,38px);font-weight:500;line-height:1.55;margin:10px 0}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:26px}.grid button{text-align:right;padding:16px;background:#171d1e}.grid span{display:block;color:var(--soft);font-size:13px}
+article{margin:17px 0;white-space:pre-wrap;overflow-wrap:anywhere;padding:10px 0;unicode-bidi:plaintext}
+.user{border:1px solid #30443d;background:#1d302b;padding:12px 19px;border-radius:16px 16px 3px 16px;max-width:88%;width:fit-content}
+.compose{padding:10px;border:1px solid #445252;border-radius:18px;background:#182021}
+textarea{background:none;width:100%;resize:vertical;min-height:68px;border:none;padding:6px;display:block}footer{justify-content:space-between;margin-top:9px}
+.primary{background:var(--mint);color:#11251f;font-weight:bold;border-color:transparent}.danger{color:#ffb4a1}
+#events div,details{padding:9px 0;border-bottom:1px solid var(--line);font-size:13px;overflow-wrap:anywhere}
+summary{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere;direction:ltr;text-align:left;background:#101515;padding:12px;border-radius:9px;max-height:44vh;overflow:auto;unicode-bidi:plaintext}dialog{border:1px solid #415351;color:inherit;background:#1a2223;border-radius:20px;width:min(92vw,680px)}dialog::backdrop{background:#000a}#links{max-height:15vh;overflow:auto;font-size:13px}#state{min-height:26px}
+@media(max-width:780px){main{display:flex;flex-direction:column;height:auto}aside{border:0;border-bottom:1px solid var(--line);padding:8px}section{min-height:70dvh;padding:0 0 14px}#intro{margin:20px 0}#chat{max-height:65vh}.grid{grid-template-columns:1fr}#events{max-height:24vh;overflow:auto}header{padding:10px}}
+</style>
+<header><div class="row"><b>●</b> پردازش محلی <small id="root"></small></div><div class="brand" dir="ltr"><div class="logo"><i></i><i></i><i></i></div>Offline AI <small>02 / PREVIEW</small></div></header>
+<main><aside>
+<details open id="settings"><summary>تنظیمات گفتگو</summary>
+<label>مدل<select id="model" dir="ltr"></select></label>
+<label>نام گفتگو<input id="thread" type="text" maxlength="60" value="default"></label>
+<div class="row"><label><input id="memory" type="checkbox" checked> حافظهٔ محلی</label><label><input id="verify" type="checkbox" checked> بازبینی پاسخ</label><label><input id="team" type="checkbox">تحلیل تیمی</label></div>
+<div class="row"><button id="new">گفتگوی تازه</button><button id="history">سابقه</button><button id="clear" class="danger">پاک کردن حافظه</button></div></details>
+<h2>مراحل اجرا</h2><div id="events" class="muted">در انتظار درخواست</div>
+</aside><section>
+<div id="chat" aria-live="polite"><div id="intro"><small>دستیار پروژه و تحقیق</small><h1>از کجا شروع کنیم؟</h1>
+<div class="muted">ابزارهای استفاده‌شده را اینجا دنبال کن. برای جست‌وجو، اجرای دستور و تغییر فایل اول اجازه می‌گیرم.</div>
+<div class="grid">
+<button data-p="/list_files">مرور پروژه<span>فایل‌های این پوشه را فهرست کن</span></button>
+<button data-p="/git status">وضعیت گیت<span>تغییرات ثبت‌نشده را نشان بده</span></button>
+<button data-p="آخرین نسخهٔ پایدار پایتون را از منبع رسمی بررسی کن">تحقیق در وب<span>با تأیید عبارت و نمایش منابع</span></button>
+<button data-p="/calculate (128 * 64) / 2">محاسبه<span>یک عبارت را با ابزار حساب کن</span></button>
+</div></div></div>
+<div id="links"></div><small id="state" role="status"></small>
+<div class="compose"><textarea rows="2" id="question" placeholder="سؤالت رو بنویس یا با / ابزار انتخاب کن…" aria-label="درخواست"></textarea>
+<footer><small>Shift + Enter برای خط جدید</small><div class="row"><button id="stop" hidden>توقف</button><button class="primary" id="send">ارسال ↑</button></div></footer></div>
+</section></main>
+<dialog id="permit"><b id="permission"></b><pre id="preview"></pre><div class="row"><button id="deny" autofocus>لغو</button><button id="accept" class="primary">تأیید همین درخواست</button></div></dialog>
+<script>
+const $=id=>document.getElementById(id);
+function add(parent,tag,text,cls=""){const el=document.createElement(tag);el.className=cls;el.textContent=text;parent.append(el);return el}
+const post=async(path,data={})=>{const r=await fetch("/"+path,{method:"POST",headers:{"X-AI2":"1","Content-Type":"application/json"},body:JSON.stringify(data)});if(!r.ok)throw Error(r.status===409?"درخواست دیگری در جریان است.":"درخواست معتبر نیست یا سرور در دسترس نیست.");return r};
+let run,approval,busy=false;
+const labels={denied:"لغو",skip:"تکراری",specialist:"تحلیل مستقل",plan:"برنامه",tool:"انتخاب ابزار",result:"نتیجه",error:"خطای ابزار",verify:"بازبینی",write:"پاسخ",memory:"حافظه",revision:"اصلاح",start:"شروع",source:"منبع"};
+function display({kind,value,run:id}){
+run=id;
+if(kind==="approval"){
+ approval={run,token:value.token};$("permission").textContent="اجازه برای "+value.tool;
+ $("preview").textContent=value.preview;$("permit").showModal();$("deny").focus();return
+}
+if(kind==="answer"||kind==="failure"){add($("chat"),"article",value,kind==="failure"?"danger":"");$("chat").scrollTop=$("chat").scrollHeight;$("state").textContent=kind==="answer"?"پایان":"خطا";return}
+if(kind==="source"){
+ const u=new URL(value.url);if(["https:","http:"].includes(u.protocol)){const a=add($("links"),"a","["+value.id+"] "+value.title);a.href=u.href;a.target="_blank";a.rel="noopener noreferrer"}
+ value=value.text;
+}
+const el=add($("events"),"details","");add(el,"summary",(labels[kind]||kind)+" · "+value.slice(0,50));add(el,"pre",value);$("state").textContent=(labels[kind]||kind)+" · "+value.slice(0,65);
+}
+async function submit(q){
+ if(busy||!q.trim())return;
+ busy=true;run=null;$("intro")?.remove();$("question").value="";$("links").replaceChildren();$("events").replaceChildren();add($("chat"),"article",q,"user");$("chat").scrollTop=$("chat").scrollHeight;
+ for(const el of document.querySelectorAll("aside input,aside button,select,#send"))el.disabled=true;
+ $("stop").hidden=false;$("state").textContent="در حال آماده‌سازی…";
+ try{
+ const r=await post("run",{question:q,model:$("model").value,thread:$("thread").value,memory:$("memory").checked,verify:$("verify").checked,team:$("team").checked});
+ const reader=r.body.pipeThrough(new TextDecoderStream()).getReader();let buf="";
+ while(true){const {done,value}=await reader.read();if(done)break;buf+=value;const lines=buf.split("\n");buf=lines.pop();for(const line of lines)display(JSON.parse(line))}
+ }catch(e){$("state").textContent=e.message}
+ finally{busy=false;run=null;approval=null;$("permit").close();$("stop").hidden=true;for(const el of document.querySelectorAll("aside input,aside button,select,#send"))el.disabled=false;$("question").focus()}
+}
+async function decide(yes){if(!approval)return;const item=approval;approval=null;$("permit").close();try{await post("decision",{...item,yes})}catch(e){$("state").textContent=e.message}}
+$("permit").oncancel=()=>decide(false);$("accept").onclick=()=>decide(true);$("deny").onclick=()=>decide(false);
+$("stop").onclick=async()=>{if(run){await post("cancel",{run});$("state").textContent="توقف پس از پایان مرحلهٔ جاری"}};
+$("send").onclick=()=>submit($("question").value);
+$("question").onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();$("send").click()}};
+for(const el of document.querySelectorAll("[data-p]"))el.onclick=()=>{$("question").value=el.dataset.p;$("question").focus()};
+$("thread").onchange=()=>{for(const id of ["chat","links","events","state"])$(id).replaceChildren()};
+$("new").onclick=()=>{$("thread").value="chat-"+Date.now();$("thread").onchange()};
+$("history").onclick=()=>submit("/history");
+$("clear").onclick=()=>submit("/clear");
+if(innerWidth<780)$("settings").open=false;
+post("config").then(r=>r.json()).then(c=>{for(const n of c.models)add($("model"),"option",n).value=n;$("model").value=c.model;$("thread").value=c.thread;$("root").textContent=c.root;$("memory").checked=c.memory;$("verify").checked=c.verify}).catch(e=>$("state").textContent=e.message);
+</script></html>
