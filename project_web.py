@@ -35,12 +35,12 @@ class Approvals:
         self.lock = threading.Lock()
 
     def propose(self, message, model):
-        query = harness.printable(harness.suggest(message, model))
+        query, engine = harness.proposal(message, model)
         if not query:
             return {}
         if harness.sensitive(query):
             return {"error": "عبارت حساس یا طولانی است. با /web عبارت کوتاه و عمومی بنویسید."}
-        return self.issue(query, "DuckDuckGo")
+        return self.issue(query, engine)
 
     def issue(self, query, engine):
         token = secrets.token_urlsafe(32)
@@ -58,10 +58,13 @@ class Approvals:
         if not query or expires <= time.monotonic() or yes is not True:
             return {"context": harness.UNAVAILABLE, "note": "جست‌وجو لغو شد یا مهلت تأیید گذشت."}
         notes = []
-        context = harness.approved_context(query, notes.append, engine)
+        products = []
+        context = harness.approved_context(query, notes.append, engine, products)
         result = {"context": context, "note": "\n".join(notes)}
+        if products:
+            result["products"] = products
         if context == harness.UNAVAILABLE:
-            if engine == "DuckDuckGo":
+            if engine != "Bing":
                 result["retry"] = self.issue(query, "Bing")
             else:
                 result["manual"] = query

@@ -31,8 +31,8 @@
         element("p",reason,"color:#9e4512;margin-top:8px"), text,
         element("p", "فقط همین عبارت یک بار به " + engine + " فرستاده می‌شود. اگر اطلاعات خصوصی دارد، لغو کنید.", "font-size:14px"),
         cancel, yes);
-      if (reason) {
-        const paste = element("button","ورود دستی به‌جای جست‌وجو",css + "color:#087e76");
+      {
+        const paste = element("button","Google و ورود دستی",css + "color:#087e76");
         paste.onclick = () => dialog.close("manual");
         dialog.insertBefore(paste,yes);
       }
@@ -83,16 +83,27 @@
     });
   }
 
-  function notice(note) {
+  function notice(note, products) {
     document.getElementById("offline-search-info")?.remove();
     const box = element("aside", "", "position:fixed;top:15px;right:15px;z-index:2147483647;width:min(440px,93vw);max-height:38vh;overflow:auto;background:#153640;color:white;padding:14px;border-radius:14px;font:14px/1.8 sans-serif;box-shadow:0 10px 40px #0003");
     box.dir = "rtl";
     box.id = "offline-search-info";
     const close = element("button", "بستن", "cursor:pointer;float:left;color:#9bead9");
     close.onclick = () => box.remove();
-    box.append(close,element("div",note,"overflow-wrap:anywhere;white-space:pre-wrap;unicode-bidi:plaintext"));
+    box.append(close);
+    if (products?.length) {
+      box.append(element("strong","قیمت‌های ترب","display:block;margin-bottom:8px"));
+      products.forEach(([url,title,detail],i) => {
+        if (!url.startsWith("https://torob.com/p/")) return;
+        const link = element("a", "[" + (i+1) + "] " + title, "display:block;color:#b1faed;text-decoration:underline;padding-top:10px;border-top:1px solid #446069");
+        link.href = url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        box.append(link,element("div",detail,"font-weight:bold;margin:4px 0 12px;color:white"));
+      });
+    } else box.append(element("div",note,"overflow-wrap:anywhere;white-space:pre-wrap;unicode-bidi:plaintext"));
     document.body.append(box);
-    setTimeout(() => box.remove(), 22000);
+    if (!products?.length) setTimeout(() => box.remove(), 22000);
   }
 
   window.fetch = async function(input, init) {
@@ -114,7 +125,8 @@
       else if (!plan.token) return send(req);
       else {
         const yes = await consent(plan.query, req.signal, plan.engine);
-        let result = await local("decide", {token:plan.token,yes}, req.signal);
+        let result = await local("decide", {token:plan.token,yes:yes === true}, req.signal);
+        if (yes === "manual") result = {manual:plan.query,note:"جست‌وجوی دستی با Google",context};
         if (result.retry) {
           const retry = result.retry;
           const again = await consent(retry.query, req.signal, retry.engine, result.note);
@@ -129,7 +141,7 @@
             result.note = "از متن واردشده استفاده می‌شود.";
           }
         }
-        notice(result.note);
+        notice(result.note,result.products);
         context = result.context;
       }
     } catch (e) {

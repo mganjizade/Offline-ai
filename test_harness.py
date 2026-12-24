@@ -144,13 +144,14 @@ class WebTests(unittest.TestCase):
     def test_price_needs_one_consent_per_request(self):
         question = "برو مادربورد نمونه رو قیمتشو پیدا کن"
         pending = self.approvals.propose(question, "code")
-        self.assertEqual(pending["query"], question)
+        self.assertEqual(pending["query"], "مادربورد نمونه")
+        self.assertEqual(pending["engine"], "ترب")
         self.lookup.assert_not_called()
         result = self.approvals.decide(pending["token"], True)
         self.assertIn("fixture only", result["context"])
         self.assertIn("https://example.org", result["note"])
         self.approvals.decide(pending["token"], True)
-        self.lookup.assert_called_once_with(question)
+        self.lookup.assert_called_once_with("مادربورد نمونه", "ترب")
 
     def test_no_web_on_dismiss_unknown_token_or_expiry(self):
         self.approvals.decide("wrong", True)
@@ -178,7 +179,7 @@ class WebTests(unittest.TestCase):
         self.assertNotEqual(retry["token"], plan["token"])
         self.approvals.decide(retry["token"], False)
         self.approvals.decide(retry["token"], True)
-        self.lookup.assert_called_once_with("قیمت B650")
+        self.lookup.assert_called_once_with("B650", "ترب")
 
     def test_failed_second_search_offers_manual_input(self):
         self.lookup.side_effect = tools.SearchError("unavailable")
@@ -200,3 +201,66 @@ class WebTests(unittest.TestCase):
             tools.parse_page("Bing", "قیمت B650", page + matched),
             [["https://example.org", "قیمت مادربرد ASUS B650", "نرخ ارز"]],
         )
+
+
+class PriceTests(unittest.TestCase):
+    def test_exact_model_and_price_terms(self):
+        message = "قیمت امروز مادربورد ASUS ROG Strix B650E-F رو تو بازار ایران پیدا کن."
+        self.assertEqual(tools.proposal(message, "code"), ("ASUS ROG Strix B650E-F", "ترب"))
+        self.assertEqual(tools.proposal("/torob ASUS B650", "code"), ("ASUS B650", "ترب"))
+        self.assertEqual(tools.proposal("قیمت امروز طلا", "code")[1], "DuckDuckGo")
+        self.assertEqual(tools.proposal("/web قیمت مادربورد ASUS B650", "code")[1], "DuckDuckGo")
+        self.assertFalse(tools.proposal("بدون اینترنت قیمت ASUS B650", "code")[0])
+
+    def test_prices_are_supported_by_matching_active_listings(self):
+        from project_prices import products
+
+        board = dict(
+            name1="مادربرد ایسوس مدل B650E-F",
+            price=12300000,
+            price_text="از ۱۲٫۳۰۰٫۰۰۰ تومان",
+            price_text_mode="active",
+            shop_text="در ۳ فروشگاه",
+            web_client_absolute_url="/p/abc/board/",
+        )
+        data = {"results": [board, board]}
+        for i, changes in enumerate(
+            [
+                dict(name1="ASUS B650M-K"),
+                dict(name1="ASUS H610"),
+                dict(name1="MSI B650E-F"),
+                dict(price_text_mode="inactive"),
+                dict(price=0),
+                dict(is_adv=True),
+                dict(stock_status="کارکرده"),
+                dict(price_text="۱۰۰ ریال"),
+                dict(web_client_absolute_url="https://example.org/"),
+            ]
+        ):
+            data["results"].append(
+                {**board, "web_client_absolute_url": f"/p/other-{i}/board/", **changes}
+            )
+        self.assertEqual(
+            products("ASUS B650E-F", data),
+            [
+                [
+                    "https://torob.com/p/abc/board/",
+                    board["name1"],
+                    "از 12,300,000 تومان · در ۳ فروشگاه",
+                ]
+            ],
+        )
+
+    def test_approval_displays_exact_product_data(self):
+        from project_web import Approvals
+
+        approvals = Approvals()
+        row = ["https://torob.com/p/abc/", "ASUS B650", "۱۲۳ تومان"]
+        with patch.object(tools, "fetch", return_value=[row]) as fetch:
+            plan = approvals.propose("قیمت مادربرد ASUS B650", "code")
+            fetch.assert_not_called()
+            result = approvals.decide(plan["token"], True)
+            fetch.assert_called_once_with("ASUS B650", "ترب")
+            self.assertEqual(result["products"], [row])
+            self.assertIn("۱۲۳ تومان", result["context"])
+            self.assertIn(row[0], result["note"])
