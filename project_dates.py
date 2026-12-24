@@ -117,7 +117,34 @@ def correct(text, known):
             replacement = replacement.translate(str.maketrans("0123456789", DIGITS))
         return match[0][:-4] + replacement
 
-    return NAMED.sub(fix, text)
+    return PAIR.sub(check_pair, NAMED.sub(fix, text))
+
+
+SHORT = r"(\d{1,2}) +(" + "|".join(MONTHS) + r")(?: +(\d{4}))?"
+PAIR = re.compile(r"(?<![\w/.-])" + SHORT + r" *\(" + SHORT + r"\)")
+PAIR_TAIL = re.compile(r"(?<![\w/.-])" + SHORT + r" {0,6}(?:\([^()\n]{0,40})?\Z")
+
+
+def check_pair(match):
+    """Do not decide which event date is true when the two calendars disagree."""
+    d1, name1, y1, d2, name2, y2 = match.groups()
+    solar1, m1 = MONTHS[name1]
+    solar2, m2 = MONTHS[name2]
+    if solar1 == solar2:
+        return match[0]
+    if not solar1:
+        d1, m1, y1, d2, m2, y2 = d2, m2, y2, d1, m1, y1
+    if (y1 and not 1350 <= int(y1) <= 1450) or (y2 and not 1971 <= int(y2) <= 2072):
+        return match[0]
+    # Without a year, flag only pairs impossible throughout the supported interval.
+    for year in [int(y1)] if y1 else range(1350, 1451):
+        try:
+            value = gregorian(year, m1, int(d1))
+        except ValueError:
+            continue
+        if (value.month, value.day) == (m2, int(d2)) and (not y2 or int(y2) == value.year):
+            return match[0]
+    return match[0] + " ⚠️ این دو تاریخ معادل نیستند."
 
 
 TAIL = re.compile(
@@ -183,7 +210,9 @@ def stream(response, known):
             if not text:
                 continue
             if not choice.get("finish_reason"):
-                start = TAIL.search(text, max(0, len(text) - 48))
+                start = PAIR_TAIL.search(text, max(0, len(text) - 80)) or TAIL.search(
+                    text, max(0, len(text) - 48)
+                )
                 if start:
                     pending[index] = (text[start.start() :], event)
                     text = text[: start.start()]

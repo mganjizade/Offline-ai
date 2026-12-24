@@ -458,11 +458,19 @@ class WebDateTests(unittest.TestCase):
                 result["choices"][0]["message"]["content"], "۲۱ خرداد ۱۴۰۵ و 11 ژوئن 2026"
             )
 
+    def test_parenthetical_equivalents(self):
+        import project_dates as d
+
+        for pair in ["۲۱ خرداد ۱۴۰۵ (۱۱ ژوئن)", "۱۹ ژوئیه ۲۰۲۶ (۲۸ تیر)", "۱۱ ژوئن (۲۱ خرداد)"]:
+            self.assertEqual(d.correct(pair, set()), pair)
+        for pair in ["۴ تیر (۴ ژوئیه)", "۱ ژانویه ۲۰۲۶ (۱۱ دی ۱۴۰۵)"]:
+            self.assertIn("معادل نیستند", d.correct(pair, set()))
+
     def test_stream_split_dates(self):
         import project_dates as d
 
         known = self.evidence("2026-06-11")
-        text = "تاریخ **۲۱ خرداد ۲۰۲۶** و ۲۵ خرداد ۲۰۲۶ [1] و ۱۱ ژوئن ۱۴۰۵"
+        text = "۴ تیر (۴ ژوئیه) و تاریخ **۲۱ خرداد ۲۰۲۶** و ۲۵ خرداد ۲۰۲۶ [1] و ۱۱ ژوئن ۱۴۰۵"
 
         def chunk(part, stop=None):
             return (
@@ -480,4 +488,7 @@ class WebDateTests(unittest.TestCase):
                 value = "".join(
                     json.loads(line[5:])["choices"][0]["delta"]["content"] for line in output[:-1]
                 )
-                self.assertEqual(value, "تاریخ **۲۱ خرداد ۱۴۰۵** و ۲۵ خرداد [1] و ۱۱ ژوئن ۲۰۲۶")
+                self.assertEqual(
+                    value,
+                    "۴ تیر (۴ ژوئیه) ⚠️ این دو تاریخ معادل نیستند. و تاریخ **۲۱ خرداد ۱۴۰۵** و ۲۵ خرداد [1] و ۱۱ ژوئن ۲۰۲۶",
+                )
