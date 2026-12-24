@@ -17,6 +17,7 @@ from pathlib import Path
 import project_search as rag
 import project_dates
 import project_v2_research as research
+import project_v2_online as online
 import project_v2_wiki as wiki
 import project_v2_runs as runs
 from project_v2_index import fresh, workspace
@@ -518,7 +519,18 @@ class Agent:
             )
         ):
             old = []
-        if question.startswith("/web ") or (not followup and catalog_intent(question, history)):
+        request_text = question.removeprefix("/web ")
+        specialized = (
+            online.special(request_text)
+            if not research.PRIVATE.search(request_text)
+            and not research.NO_SEARCH.search(research.normalize(request_text))
+            else None
+        )
+        if (
+            specialized
+            or question.startswith("/web ")
+            or (not followup and catalog_intent(question, history))
+        ):
             old = []
         if old and not self.sources:
             self.sources = list(old)
@@ -531,7 +543,10 @@ class Agent:
             self.discover()
             self.discover = None
         self.catalog = (
-            catalog_intent(question, history) and "web" in self.tools and "web" not in self.blocked
+            not specialized
+            and catalog_intent(question, history)
+            and "web" in self.tools
+            and "web" not in self.blocked
         )
         if not question.startswith("/") and re.search(
             r"پروژه|فایل|کدها|باگ|اشکال کد|مخزن|\b(?:repo|codebase|refactor|debug|fix|project|patch)\b",
@@ -605,6 +620,8 @@ class Agent:
                         "plan",
                         "برای این سؤال اطلاعات عمومی وب لازم است. عبارت را پیش از ارسال بررسی کن.",
                     )
+                if name == "web" and specialized and i == 0:
+                    name, arg = specialized
                 if name == "finish":
                     break
                 if name == "clarify":
@@ -618,6 +635,7 @@ class Agent:
                     )
                     break
                 job.save("selected", tool=name, action_id=job.id + "-" + str(i))
+                source_start = len(self.sources)
                 result = self.act(name, arg)
                 record = dict(tool=name, input=clip(arg, 400), output=result, success=True)
                 self.records.append(record)
@@ -668,7 +686,7 @@ class Agent:
                     name.startswith("web")
                     and "web" in self.grants
                     and (
-                        name == "web"
+                        name in ("web", "web_price", "web_news")
                         or "403" in detail
                         or "CAPTCHA" in detail.upper()
                         or self.catalog
@@ -690,8 +708,13 @@ class Agent:
                 ):
                     break
                 continue
+            if name in ("web_price", "web_news") and len(self.sources) > source_start:
+                final = online.answer(name, self.sources[source_start:])
+                break
             if name.startswith("web") and (
                 self.catalog
+                or name == "web"
+                and len(self.sources) - source_start >= 3
                 or name == "web_wiki"
                 or question.startswith("/")
                 and len(self.sources) >= 2
@@ -731,15 +754,18 @@ class Agent:
             final = wiki.catalog_answer(self.sources)
             if final:
                 self.emit("verify", "نام مدل‌ها از ستون نام دستگاه در جدول منبع استخراج شد.")
+            elif self.sources:
+                hits = online.radio_matches((r["id"], r["text"]) for r in self.sources)
+                if hits:
+                    final = "نام‌های رادیوی نرم‌افزاری (SDR) در نتایج جست‌وجو\n\n" + "\n".join(
+                        f"• {model} [{ref}]" for model, ref in hits[:6]
+                    )
+                else:
+                    final = "از گزیده‌های موجود نمی‌توانم نام دستگاه‌ها را تأیید کنم. برای بررسی جدول مدل‌ها از /web_wiki استفاده کن."
         if not final:
             if resolved != question and self.sources:
                 context["request"] = resolved
                 context["history"] = []
-            if self.catalog and self.sources:
-                context["history"] = []
-                context["request"] = (
-                    "چند مدل رادیوی نرم‌افزاری SDR از همین منابع نام ببر. فقط نام مدل و شمارهٔ منبع را بنویس. نیازی به سؤال بیشتر نیست."
-                )
             self.emit("write", "تنظیم پاسخ با شواهد")
             if self.team:
                 findings = []

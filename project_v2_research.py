@@ -1,6 +1,7 @@
 """Public query routing and source quality checks. No network here."""
 
 import re
+import project_v2_online as online
 from urllib.parse import urlsplit
 
 FRESH = re.compile(
@@ -47,6 +48,7 @@ def public_topic(q):
     if len(q) > 150 or PRIVATE.search(q) or NO_SEARCH.search(q) or "\n" in q:
         return ""
     q = normalize(q)
+    q = re.sub("در اینترنت|تو اینترنت|از اینترنت|search the web", " ", q)
     q = DISCOVER.sub(" ", PRODUCT.sub(" ", q))
     q = re.sub(
         r"(?<!\S)(?:را|رو|برام|برایم|بران|لطفا|لطفاً|می ?خوام|می ?خواهم|معرفی کن|بهم|بده|از|برای|من)(?!\S)",
@@ -115,6 +117,8 @@ def route(q, history, old, offline):
     ):
         return
     normalized = normalize(resolved)
+    if online.special(resolved) or re.search(r"قیمت|نرخ روز|\bprice\b", normalized):
+        return dict(action="web", input=resolved)
     if DISCOVER.search(normalized) or (
         PRODUCT.search(normalized) and re.search("می ?خوا|معرفی کن|بگو|نشون بده", normalized)
     ):
@@ -188,7 +192,8 @@ def order(rows, query):
         score = (
             len(common) * 3
             + int(parts.hostname.endswith((".edu", ".gov", ".ac.ir")))
-            + int(parts.hostname.startswith("docs."))
+            + int(parts.hostname.startswith(("doc.", "docs.")))
+            + int(parts.scheme == "https")
         )
         scored.append((score, (url, title, body)))
     seen = set()

@@ -207,6 +207,25 @@ def lookup(query, engine):
             http.client.HTTPException,
         ) as exc:
             raise SearchError("دریافت اطلاعات از ویکی‌پدیا کامل نشد.") from exc
+    if engine in ("Mwmbl", "Yahoo! JAPAN", "News RSS", "Google News"):
+        import project_v2_online as online
+
+        try:
+            rows = online.lookup(query, engine, build_opener(NoRedirect))
+        except HTTPError as exc:
+            raise SearchError(f"{engine} HTTP {exc.code}") from exc
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            http.client.HTTPException,
+        ) as exc:
+            raise SearchError(f"دریافت یا خواندن نتیجه از {engine} کامل نشد.") from exc
+        if not rows and engine in (online.NEWS, online.GOOGLE):
+            raise SearchError("تیتر مرتبط با تاریخ امروز به وقت تهران پیدا نشد.")
+        return rows
     if engine in (project_mcp.ENGINE, project_internet.GOOGLE, project_internet.BRAVE):
         try:
             if engine == project_mcp.ENGINE:
@@ -381,6 +400,13 @@ def proposal(message, model):
 
 
 def approval_preview(query, engine):
+    if engine in ("News RSS", "Google News"):
+        import project_v2_online as online
+
+        publisher, url, term = online.feed(query, engine)
+        if term:
+            return f"جست‌وجوی تیترهای امروز در {publisher}؟\n{term}"
+        return f"دریافت تیترهای {publisher} و بررسی محلی موضوع «{query}»؟\n{url}"
     if engine == "Wikipedia":
         import project_v2_wiki as wiki
 

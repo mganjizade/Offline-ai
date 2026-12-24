@@ -15,6 +15,7 @@ from zipfile import ZipFile
 
 import project_harness as web
 import project_v2_wiki as wiki
+import project_v2_online as online
 from project_v2_research import order
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -346,13 +347,22 @@ def research(a, query, engine, *, alternate=False):
     if a.web_count >= 3:
         raise ValueError("Search budget exhausted")
     engines = [engine]
-    if alternate and engine in (parallel.ENGINE, net.BRAVE):
-        engines.append("Bing")
+    if engine == online.NEWS and not query.isascii():
+        engines.append(online.GOOGLE)
+    if alternate:
+        first, second = (
+            (online.JP, online.MW)
+            if a.catalog or re.search("[آ-ی]", query)
+            else (online.MW, online.JP)
+        )
+        if engine == parallel.ENGINE:
+            engine = first
+        engines = [engine, second if engine == first else first]
         if time.monotonic() < a.provider_retry.get(engine, 0):
             a.emit("plan", f"{engine} اخیراً دسترسی را رد کرد. این سرویس موقتاً کنار گذاشته شد.")
-            engines = ["Bing"]
+            engines = engines[1:]
     if alternate and a.catalog and query == web.SDR_HARDWARE:
-        engines.insert(0, wiki.ENGINE)
+        engines.insert(1, wiki.ENGINE)
     elif alternate and wiki.reference_query(query):
         engines.append(wiki.ENGINE)
     errors = []
@@ -376,7 +386,15 @@ def research(a, query, engine, *, alternate=False):
         if a.job:
             a.job.save("executing")
         try:
-            rows = list(order(web.fetch(actual, provider), actual))
+            rows = web.fetch(actual, provider)
+            if provider not in (web.project_prices.PROVIDER, online.NEWS, online.GOOGLE):
+                rows = list(order(rows, actual))
+            if a.catalog and provider in (online.MW, online.JP) and rows:
+                names = online.radio_matches(
+                    (url, title + " " + body) for url, title, body in rows[:5]
+                )
+                if len(names) < 2:
+                    raise web.SearchError("گزیده‌ها نام چند دستگاه را تأیید نمی‌کنند.")
             if not rows:
                 raise web.SearchError("نتیجهٔ مرتبط و قابل خواندن پیدا نشد.")
         except (web.SearchError, subprocess.SubprocessError, OSError, ValueError) as exc:
@@ -520,6 +538,12 @@ def install(a):
         "Encyclopedic reference search in English or Persian Wikipedia",
         lambda q: research(a, q, wiki.ENGINE),
     )
+    add(
+        "web_news",
+        "today's headlines, input topic only or عمومی",
+        lambda q: research(a, q, online.NEWS),
+    )
+    add("web_parallel", "Parallel MCP public research", lambda q: research(a, q, parallel.ENGINE))
     add("web_bing", "alternative search on Bing", lambda q: research(a, q, "Bing"))
     add("web_google", "visible Google browser search", lambda q: research(a, q, net.GOOGLE))
     add(

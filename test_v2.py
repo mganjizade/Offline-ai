@@ -43,6 +43,118 @@ class AgentTests(unittest.TestCase):
         t.install(agent)
         return agent
 
+    def test_live_tools_use_only_approved_structured_data(self):
+        for question, term, provider, link, body in [
+            (
+                "قیمت امروز مادربرد ASUS B650 چنده؟",
+                "ASUS B650",
+                "ترب",
+                "https://torob.com/p/test/",
+                "از 10,000 تومان",
+            ),
+            (
+                "/web اخبار فناوری امروز رو بگو",
+                "فناوری",
+                t.online.NEWS,
+                "https://digiato.com/item",
+                "دیجیاتو · انتشار 12:00",
+            ),
+        ]:
+            with (
+                self.subTest(question=question),
+                patch.object(t.web, "fetch", return_value=[[link, "Example", body]]) as send,
+            ):
+                self.confirm.reset_mock()
+                a = self.make()
+                answer = a.run(question)
+                self.assertIn(body, answer)
+                self.assertIn("[S1]", answer)
+                self.assertEqual(len(a.sources), 1)
+                self.confirm.assert_called_once()
+                send.assert_called_once_with(term, provider)
+                a.model.assert_not_called()
+
+    def test_no_news_transfer_without_approval(self):
+        self.confirm.return_value = False
+        with patch.object(t.web, "fetch") as send:
+            self.make().run("اخبار امروز رو بگو")
+            self.confirm.assert_called_once()
+            self.make(offline=True, verify=False).run("/web_news موضوع")
+            send.assert_not_called()
+
+    def test_feed_day_is_tehran_and_urls_bound_to_publisher(self):
+        now = t.datetime(2026, 1, 2, 1, tzinfo=t.online.TEHRAN)
+
+        def entry(time, host="www.mehrnews.com"):
+            return f"<item><title>خبر {time}</title><link>https://{host}/{time}</link><pubDate>Thu, 01 Jan 2026 {time}:00 GMT</pubDate></item>"
+
+        raw = (
+            "<rss><channel>"
+            + entry("20:29")
+            + entry("20:30") * 2
+            + entry("21:00")
+            + entry("22:30")
+            + entry("21:11", "other.example")
+            + "</channel></rss>"
+        ).encode()
+        rows = t.online.news(raw, "عمومی", t.online.NEWS, now)
+        self.assertEqual([r[1] for r in rows], ["خبر 21:00", "خبر 20:30"])
+        self.assertIn("2026-01-02 00:00", rows[1][2])
+        with self.assertRaises(ValueError):
+            t.online.news(b"<!DOCTYPE rss><rss/>", "عمومی", t.online.NEWS, now)
+
+    def test_news_fallback_needs_separate_approval(self):
+        self.confirm.side_effect = [True, False]
+        with patch.object(t.web, "fetch", return_value=[]) as send:
+            self.make().run("اخبار فناوری امروز رو بگو")
+            send.assert_called_once_with("فناوری", t.online.NEWS)
+            self.assertEqual(self.confirm.call_count, 2)
+            self.assertIn("Google News", self.confirm.call_args.args[1])
+            self.assertIn("فناوری when:1d", self.confirm.call_args.args[1])
+
+    def test_news_filter_excludes_ads(self):
+        now = t.datetime(2026, 1, 2, 1, tzinfo=t.online.TEHRAN)
+        raw = "<rss><channel><item><title>خبر</title><link>https://digiato.com/p</link><pubDate>Thu, 01 Jan 2026 21:00:00 GMT</pubDate><category>رپورتاژ آگهی</category></item></channel></rss>"
+        self.assertEqual(t.online.news(raw.encode(), "فناوری", t.online.NEWS, now), [])
+        self.assertEqual(
+            len(
+                t.online.news(
+                    raw.replace("رپورتاژ آگهی", "علمی").encode(), "فناوری", t.online.NEWS, now
+                )
+            ),
+            1,
+        )
+
+    def test_catalog_unsupported_models_are_not_generated(self):
+        with patch.object(
+            t.web, "fetch", return_value=[["https://example.org", "SDR", "Generic SDR receivers"]]
+        ):
+            a = self.make("Unsupported-123 [S1]")
+            answer = a.run("چند مدل sdr بران پیدا کن")
+            self.assertNotIn("Unsupported-123", answer)
+            a.model.assert_not_called()
+
+    def test_general_search_result_parsers(self):
+        opener = Mock()
+        from contextlib import nullcontext
+
+        def lookup(provider, response):
+            opener.open.return_value = nullcontext(io.BytesIO(response))
+            return t.online.lookup("Qt QCalendarWidget documentation", provider, opener)
+
+        raw = b'<div id="web"><ol><li><a href="https://doc.qt.io">Qt <b>QCalendarWidget</b></a><div>widget</div></li><li><a href="https://example.org">ovens</a><div>sale</div></li></ol></div>'
+        self.assertEqual(
+            lookup(t.online.JP, raw), [("https://doc.qt.io", "Qt QCalendarWidget", "widget")]
+        )
+        data = [
+            dict(
+                url="https://doc.qt.io",
+                title=[dict(value="QCalendarWidget")],
+                extract=[dict(value="calendar")],
+            )
+        ]
+        self.assertEqual(lookup(t.online.MW, json.dumps(data).encode())[0][2], "calendar")
+
     def test_multiple_steps_and_verification(self):
         a = self.make(
             step("calculate", "۵*۴"), step("calculate", "20/2"), step("finish"), "11", "wrong", "10"
@@ -360,14 +472,14 @@ for line in sys.stdin:
             self.confirm.reset_mock()
             agent = self.make("HackRF One [S1]", verify=False, memory=False)
             with patch.object(
-                t.web, "fetch", return_value=[["https://example.org", "SDR", "HackRF One"]]
+                t.web, "fetch", return_value=[["https://example.org", "SDR", "HackRF One, RTL-SDR"]]
             ) as send:
                 self.assertIn("HackRF", agent.run(question))
-                send.assert_called_once_with(t.wiki.RADIO_QUERY, t.wiki.ENGINE)
+                send.assert_called_once_with(t.web.SDR_HARDWARE, t.online.JP)
                 self.confirm.assert_called_once()
-                self.assertIn(t.wiki.RADIO_QUERY, self.confirm.call_args.args[1])
+                self.assertIn(t.web.SDR_HARDWARE, self.confirm.call_args.args[1])
                 self.assertIn("approved", [name for name, _ in self.events])
-                agent.model.assert_called_once()
+                agent.model.assert_not_called()
         self.assertFalse(v.catalog_intent("SDR در فروش", []))
         self.assertFalse(v.catalog_intent("رادیو", []))
         self.assertTrue(v.catalog_intent("رادیو", [{"question": "چند مدل sdr بران پیدا کن"}]))
@@ -381,7 +493,7 @@ for line in sys.stdin:
             self.assertNotIn("رد شد", answer)
             self.assertEqual(self.confirm.call_count, 3)
             self.assertEqual(send.call_count, 3)
-            self.assertIn("Bing", answer)
+            self.assertIn(t.online.MW, answer)
 
     def test_radio_denied_and_offline(self):
         self.confirm.return_value = False
@@ -611,11 +723,15 @@ for line in sys.stdin:
                 self.assertIn("HackRF", a.run(question))
                 self.assertEqual(
                     [x.args for x in send.call_args_list],
-                    [(t.wiki.RADIO_QUERY, t.wiki.ENGINE), (query, "Parallel MCP"), (query, "Bing")],
+                    [
+                        (query, t.online.JP),
+                        (t.wiki.RADIO_QUERY, t.wiki.ENGINE),
+                        (query, t.online.MW),
+                    ],
                 )
                 self.assertEqual(self.confirm.call_count, 3)
                 self.assertIn("HTTP 403", self.confirm.call_args.args[1])
-                self.assertIn("Bing", self.confirm.call_args.args[1])
+                self.assertIn(t.online.MW, self.confirm.call_args.args[1])
                 self.assertNotIn("اطلاعات بیشتری", self.confirm.call_args.args[1])
 
     def test_declined_alternative_and_offline(self):
@@ -653,7 +769,7 @@ for line in sys.stdin:
             self.assertIn("RTL-SDR", a.run("چند مدل میخوام"))
             send.assert_not_called()
             self.confirm.assert_not_called()
-            self.assertTrue(a.model.call_args.args[1]["sources"])
+            a.model.assert_not_called()
 
     def test_non_radio_intent_and_privacy(self):
         import project_v2_research as r
@@ -682,7 +798,7 @@ for line in sys.stdin:
             self.assertEqual(send.call_count, 2)
             self.confirm.return_value = False
             a.run("/web general public topic")
-            self.assertIn("Bing", self.confirm.call_args.args[1])
+            self.assertIn(t.online.JP, self.confirm.call_args.args[1])
             self.assertEqual(send.call_count, 2)
             self.assertEqual(self.confirm.call_count, 3)
 
@@ -725,7 +841,11 @@ for line in sys.stdin:
         )
         with (
             patch.object(wiki, "request", side_effect=[hits, {"pages": [page]}]) as req,
-            patch.object(t.web, "fetch", side_effect=lambda q, e: wiki.lookup(q, None)),
+            patch.object(
+                t.web,
+                "fetch",
+                side_effect=lambda q, e: wiki.lookup(q, None) if e == wiki.ENGINE else [],
+            ),
         ):
             a = self.make()
             result = a.run("رادیو SDR رو برام پیدا کن")
@@ -736,7 +856,7 @@ for line in sys.stdin:
             self.assertIn("[S1]", result)
             self.assertNotIn("untrusted", result)
             self.assertEqual(a.sources[0]["url"], "https://en.wikipedia.org/?curid=3")
-            self.confirm.assert_called_once()
+            self.assertEqual(self.confirm.call_count, 2)
             a.model.assert_not_called()
 
     def test_wiki_wrong_results_and_refusal(self):
