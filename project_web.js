@@ -29,7 +29,8 @@
       const yes = element("button", "جست‌وجو", css + "background:#087e76;color:white");
       dialog.append(element("strong", "اجازهٔ جست‌وجو در " + engine, "font-size:19px"),
         element("p",reason,"color:#9e4512;margin-top:8px"), text,
-        element("p", "فقط همین عبارت یک بار به " + engine + " فرستاده می‌شود. اگر اطلاعات خصوصی دارد، لغو کنید." +
+        element("p", "فقط همین عبارت برای یک جست‌وجو در " + engine + " استفاده می‌شود. اگر اطلاعات خصوصی دارد، لغو کنید." +
+          (engine === "Parallel MCP" ? " همین سرویس بخش‌های مرتبط از حداکثر دو نتیجه را هم می‌خواند. تحلیل روی سیستم شما انجام می‌شود." : "") +
           (engine === "Google" ? " پنجرهٔ جدا باز می‌شود. در صورت درخواست گوگل، تأیید انسانی با شماست. تا ۱۰۵ ثانیه برای نتایج صبر می‌کنم." : ""), "font-size:14px"),
         cancel, yes);
       {
@@ -84,7 +85,7 @@
     });
   }
 
-  function notice(note, products) {
+  function notice(note, products, excerpts) {
     document.getElementById("offline-search-info")?.remove();
     const box = element("aside", "", "position:fixed;top:15px;right:15px;z-index:2147483647;width:min(440px,93vw);max-height:38vh;overflow:auto;background:#153640;color:white;padding:14px;border-radius:14px;font:14px/1.8 sans-serif;box-shadow:0 10px 40px #0003");
     box.dir = "rtl";
@@ -105,7 +106,7 @@
     } else if (note.startsWith("منابع جست‌وجو")) {
       const [heading,...lines] = note.split("\n");
       box.append(element("strong",heading,"display:block"));
-      for (const line of lines) {
+      for (const [index, line] of lines.entries()) {
         const parts = line.match(/^(.+) — (https?:\/\/\S+)$/);
         if (!parts) {
           box.append(element("div",line,"overflow-wrap:anywhere"));
@@ -116,6 +117,13 @@
         link.href = parts[2];
         link.rel = "noopener noreferrer";
         box.append(link);
+        if (excerpts?.[index]) {
+          const details = element("details", "", "margin-bottom:8px");
+          const body = element("p", excerpts[index], "overflow-wrap:anywhere;white-space:pre-wrap");
+          body.dir = "auto";
+          details.append(element("summary", "متن استفاده‌شده در پاسخ", "cursor:pointer"), body);
+          box.append(details);
+        }
       }
     } else box.append(element("div",note,"overflow-wrap:anywhere;white-space:pre-wrap;unicode-bidi:plaintext"));
     document.body.append(box);
@@ -142,6 +150,7 @@
       else {
         const yes = await consent(plan.query, req.signal, plan.engine);
         if (yes === true && plan.engine === "Google") notice("در انتظار نتایج Google… پنجرهٔ جدا را بررسی کنید.");
+        if (yes === true && plan.engine === "Parallel MCP") notice("در حال جست‌وجو و خواندن منابع با Parallel MCP…");
         let result = await local("decide", {token:plan.token,yes:yes === true}, req.signal);
         if (yes === "manual") result = {manual:plan.query,note:"جست‌وجوی دستی با Google",context};
         if (result.retry) {
@@ -158,7 +167,7 @@
             result.note = "از متن واردشده استفاده می‌شود.";
           }
         }
-        notice(result.note,result.products);
+        notice(result.note,result.products,result.excerpts);
         context = result.context;
       }
     } catch (e) {

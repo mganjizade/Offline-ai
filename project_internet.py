@@ -1,5 +1,6 @@
-"""Public search through a private, visible Chromium window or Brave's search API."""
+"""Public search via MCP, visible Chromium or Brave search."""
 
+import project_mcp
 import html
 import json
 import os
@@ -46,7 +47,7 @@ def browser():
 def default_engine():
     if key_path().is_file():
         return BRAVE
-    return GOOGLE if browser() else "DuckDuckGo"
+    return project_mcp.ENGINE
 
 
 def clean(rows):

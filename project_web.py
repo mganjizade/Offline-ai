@@ -59,8 +59,11 @@ class Approvals:
             return {"context": harness.UNAVAILABLE, "note": "جست‌وجو لغو شد یا مهلت تأیید گذشت."}
         notes = []
         products = []
-        context = harness.approved_context(query, notes.append, engine, products)
+        excerpts = []
+        context = harness.approved_context(query, notes.append, engine, products, excerpts)
         result = {"context": context, "note": "\n".join(notes)}
+        if excerpts:
+            result["excerpts"] = excerpts
         if products:
             result["products"] = products
         if context == harness.UNAVAILABLE:

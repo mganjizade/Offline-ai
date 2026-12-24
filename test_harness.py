@@ -327,3 +327,82 @@ class GeneralSearchTests(unittest.TestCase):
             self.assertEqual(tools.proposal("/web geology", "code"), ("geology", "Google"))
             self.assertEqual(tools.proposal("سؤال مبهم", "code")[0], "")
             self.assertEqual(model.call_count, 1)
+
+
+class ParallelTests(unittest.TestCase):
+    def test_permission_and_single_use(self):
+        import project_web
+
+        with (
+            tempfile.TemporaryDirectory() as home,
+            patch.dict(os.environ, XDG_CONFIG_HOME=home),
+            patch.object(
+                tools, "fetch", return_value=[["https://example.org", "title", "abc"]]
+            ) as fetch,
+        ):
+            app = project_web.Approvals()
+            plan = app.propose("/web widgets", "code")
+            self.assertEqual(plan["engine"], "Parallel MCP")
+            self.assertIn("دو نتیجه", tools.approval_preview(plan["query"], plan["engine"]))
+            app.decide(plan["token"], False)
+            app.decide(plan["token"], True)
+            fetch.assert_not_called()
+            plan = app.propose("/web widgets", "code")
+            result = app.decide(plan["token"], True)
+            app.decide(plan["token"], True)
+            fetch.assert_called_once_with("widgets", "Parallel MCP")
+            self.assertEqual(result["excerpts"], ["abc"])
+            self.assertIn("[1] example.org", result["context"])
+            self.assertIn("https://example.org", result["note"])
+            self.assertEqual(tools.proposal("/google widgets", "code"), ("widgets", "Google"))
+
+    def test_protocol_and_page_selection(self):
+        from email.message import Message
+        from unittest.mock import Mock
+        import project_mcp as m
+
+        def reply(i, result, stream=False):
+            body = json.dumps(dict(jsonrpc="2.0", id=i, result=result)).encode()
+            r = io.BytesIO(b": ping\r\n\r\ndata: " + body + b"\r\n\r\n" if stream else body)
+            r.headers = Message()
+            if i == 1:
+                r.headers["Mcp-Session-Id"] = "example"
+            r.headers["Content-Type"] = "text/event-stream" if stream else "application/json"
+            return r
+
+        def row(url, text="summary"):
+            return dict(url=url, title="test", excerpts=[text])
+
+        a, b, c = "https://a.org/1", "https://a.org/2", "https://c.org/"
+        search = [
+            row(u) for u in ["file:///tmp/x", "http://127.0.0.1", "https://user@a.org", a, b, a, c]
+        ]
+        opener = Mock()
+        opener.open.side_effect = [
+            reply(1, dict(protocolVersion=m.VERSION)),
+            reply(None, {}),
+            reply(2, dict(structuredContent=dict(results=search)), True),
+            reply(3, dict(structuredContent=dict(results=[row(c, "more"), row(b, "unexpected")]))),
+        ]
+        rows = m.lookup("widgets", opener)
+        requests = [call.args[0] for call in opener.open.call_args_list]
+        self.assertEqual([r[0] for r in rows], [a, b, c])
+        self.assertIn("more", rows[2][2])
+        self.assertEqual(rows[1][2], "summary")
+        self.assertEqual(requests[2].get_header("Mcp-session-id"), "example")
+        self.assertEqual(
+            json.loads(requests[2].data)["params"]["arguments"],
+            {"objective": "widgets", "search_queries": ["widgets"]},
+        )
+        self.assertEqual(json.loads(requests[3].data)["params"]["arguments"]["urls"], [a, c])
+
+    def test_extract_failure_keeps_search(self):
+        import project_mcp as m
+
+        with patch.object(m, "Session") as session:
+            client = session.return_value
+            data = {"results": [dict(url="https://a.org", excerpts=["sample"])]}
+            client.search.return_value = dict(content=[dict(type="text", text=json.dumps(data))])
+            client.fetch.side_effect = TimeoutError
+            self.assertEqual(m.lookup("test", None)[0][2], "sample")
+            client.search.assert_called_once()
