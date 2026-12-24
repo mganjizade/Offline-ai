@@ -18,7 +18,7 @@ from project_v2_mcp import connect, CONFIG
 def make(args, emit, confirm, clients):
     agent = Agent(
         args.project,
-        Local(args.model),
+        Local(args.model, args.engine),
         emit,
         confirm,
         thread=args.thread,
@@ -27,7 +27,7 @@ def make(args, emit, confirm, clients):
         verify=not args.fast,
         steps=args.steps,
         team=args.team,
-        reviewer=Local(args.reviewer) if args.reviewer else None,
+        reviewer=Local(args.reviewer, args.engine) if args.reviewer else None,
     )
     install(agent)
     if args.mcp:
@@ -67,6 +67,7 @@ def main():
     parser.add_argument(
         "--team", action="store_true", help="separate analyst and test specialist passes"
     )
+    parser.add_argument("--engine", choices=["ollama", "llama"])
     parser.add_argument("--reviewer", choices=MODELS.sections())
     parser.add_argument("--thread", default="default")
     parser.add_argument("--steps", type=int, choices=range(1, 11), default=6)
@@ -91,7 +92,16 @@ def main():
                 f.write('{"servers":{}}\n')
         print(CONFIG)
         return
-    if args.command in ("chat", "benchmark", "gui"):
+    args.engine = args.engine or ("ollama" if args.command == "gui" else "llama")
+    if args.command in ("chat", "gui") and args.engine == "ollama":
+        from project_ollama import ensure as ensure_ollama
+
+        args.available = ensure_ollama()
+        if args.model not in args.available or (
+            args.reviewer and args.reviewer not in args.available
+        ):
+            parser.error("مدل در Ollama ثبت نشده است. ابتدا project_ollama.py را اجرا کنید.")
+    elif args.command in ("chat", "benchmark", "gui"):
         ensure()
     if args.command == "benchmark":
         from project_v2_bench import benchmark

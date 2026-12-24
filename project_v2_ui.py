@@ -1,18 +1,22 @@
 """Loopback-only UI, one active run, single-use approvals bound to the stream."""
 
 import copy
+from contextlib import closing
 import json
 import re
 import secrets
 import threading
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-from project_v2 import Cancelled, HOME, MODELS, dump
+from project_v2 import Agent, Cancelled, HOME, MODELS, dump
 
 
 def server(args, make):
     lock = threading.Lock()
     guard = threading.Lock()
     active = {}
+    available = getattr(
+        args, "available", [m for m in MODELS.sections() if (HOME / MODELS[m]["model"]).exists()]
+    )
     html = (HOME / "project_v2.html").read_bytes()
 
     class Handler(BaseHTTPRequestHandler):
@@ -64,9 +68,9 @@ def server(args, make):
                     dump(
                         dict(
                             root=str(args.project),
-                            models=[
-                                m for m in MODELS.sections() if (HOME / MODELS[m]["model"]).exists()
-                            ],
+                            models=available,
+                            engine=getattr(args, "engine", "llama"),
+                            team=getattr(args, "team", False),
                             model=args.model,
                             thread=args.thread,
                             verify=not args.fast,
@@ -74,6 +78,33 @@ def server(args, make):
                         )
                     ).encode()
                 )
+                return
+            if self.path in ("/threads", "/messages"):
+                thread = data.get("thread", "default")
+                if (
+                    args.no_memory
+                    or not isinstance(thread, str)
+                    or not re.fullmatch(r"[\w -]{1,60}", thread)
+                ):
+                    return self.send_error(400)
+                mem = Agent(args.project, None, None, None, thread=thread).memory
+                with closing(mem.db()) as db:
+                    if self.path == "/threads":
+                        rows = db.execute("""SELECT thread,question,ts FROM turns WHERE rowid IN
+                          (SELECT max(rowid) FROM turns GROUP BY thread) ORDER BY ts DESC LIMIT 100""")
+                        result = [
+                            dict(id=k, title=q[:70], time=t)
+                            for k, q, t in rows
+                            if re.fullmatch(r"[\w -]{1,60}", k)
+                        ]
+                    else:
+                        rows = db.execute(
+                            "SELECT question,summary FROM turns WHERE thread=? ORDER BY rowid DESC LIMIT 40",
+                            (thread,),
+                        )
+                        result = [dict(question=q, answer=a) for q, a in rows][::-1]
+                self.start("application/json")
+                self.wfile.write(dump(result).encode())
                 return
             if self.path in ("/decision", "/cancel"):
                 with guard:
@@ -102,7 +133,7 @@ def server(args, make):
             if (
                 not isinstance(data.get("question"), str)
                 or not isinstance(opts.model, str)
-                or opts.model not in MODELS.sections()
+                or opts.model not in available
                 or not isinstance(opts.thread, str)
                 or not re.fullmatch(r"[\w -]{1,60}", opts.thread)
             ):

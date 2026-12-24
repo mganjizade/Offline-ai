@@ -260,6 +260,40 @@ for line in sys.stdin:
         with self.assertRaises(ValueError):
             mcp.Client({"url": "http://example.org"})
 
+    def test_ollama_local_models(self):
+        import project_ollama as o
+
+        tags = {
+            "models": [
+                {"name": o.ALIASES["general"]},
+                {"name": o.ALIASES["code"], "remote_host": "example.org"},
+                {"name": "unregistered"},
+            ]
+        }
+        with patch.object(o, "api", return_value=tags):
+            self.assertEqual(o.installed(), ["general"])
+
+    def test_ollama_planner(self):
+        import project_ollama as o
+
+        answer = step("calculate", "123*45")
+        with (
+            patch.object(v.Path, "is_file", return_value=True),
+            patch.object(
+                o, "api", return_value={"message": {"content": json.dumps(answer)}}
+            ) as api,
+        ):
+            m = v.Local("general", "ollama")
+            self.assertEqual(m("plan", {}, actions=["calculate", "finish"], limit=100), answer)
+            route, payload = api.call_args.args
+            self.assertEqual(route, "chat")
+            self.assertEqual(payload["options"]["num_predict"], 100)
+            self.assertIn("oneOf", payload["format"])
+            self.assertFalse(payload["think"])
+            api.return_value = {"message": {"content": "  "}}
+            with self.assertRaises(ValueError):
+                m("answer", {})
+
     def test_gateway_config_and_malformed_approval(self):
         import project_v2_ui as ui
         from types import SimpleNamespace
@@ -287,6 +321,18 @@ for line in sys.stdin:
         self.assertNotIn("DEFAULT", json.loads(result.split(b"\r\n\r\n")[1])["models"])
         self.assertIn(b"403", request("config", "http://example.org"))
         self.assertIn(b"409", request("decision"))
+        self.assertIn(b"400", request("threads"))
+        self.assertIn(b"400", request("messages"))
+        opts.no_memory = False
+        a = self.make(thread="default")
+        a.memory.save("q", "summary", [])
+        self.make(thread="other").memory.save("other question", "private", [])
+        with patch.object(ui, "Agent", return_value=a):
+            self.assertEqual(len(json.loads(request("threads").split(b"\r\n\r\n")[1])), 2)
+            self.assertEqual(
+                json.loads(request("messages").split(b"\r\n\r\n")[1]),
+                [{"question": "q", "answer": "summary"}],
+            )
 
     def test_direct_command_single_effect(self):
         a = self.make()

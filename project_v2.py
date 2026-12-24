@@ -36,7 +36,8 @@ def clip(value, size):
 
 
 class Local:
-    def __init__(self, model):
+    def __init__(self, model, engine="llama"):
+        self.engine = engine
         if model not in MODELS.sections() or not (HOME / MODELS[model]["model"]).is_file():
             raise ValueError(f"مدل نصب نشده است: {model}")
         self.model = model
@@ -68,6 +69,11 @@ class Local:
             if "finish" in actions:
                 options.insert(0, schema(["finish"], {"type": "string", "enum": [""]}))
             data["response_format"] = {"type": "json_object", "schema": {"oneOf": options}}
+        if self.engine == "ollama":
+            from project_ollama import complete
+
+            answer = complete(data)
+            return json.loads(answer) if actions else answer
         with closing(http.client.HTTPConnection("127.0.0.1", 18080, timeout=420)) as c:
             c.request(
                 "POST",
