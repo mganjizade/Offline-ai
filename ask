@@ -3,6 +3,8 @@
 import argparse, json, sys, urllib.request, urllib.error
 from pathlib import Path
 root = Path(__file__).resolve().parent
+sys.path.insert(0,str(root))
+from project_harness import web_context
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('question')
 parser.add_argument('-m','--model',default='code')
@@ -21,7 +23,9 @@ def read(path):
 system=read(root/'agents'/(agent+'.md'))
 if not args.no_work and agent!='general':
     system+='\n'+read(root/'context/work.md')
-content=''.join(f'\n<file name="{p.name}">\n{read(p)}\n</file>\n' for p in args.file)+args.question
+content=''.join(f'\n<file name="{p.name}">\n{read(p)}\n</file>\n' for p in args.file)
+web=web_context(args.question,args.model)
+content+=(web+'\n\nUser request:\n' if web else '')+args.question
 data=dict(model=args.model,messages=[dict(role='system',content=system),dict(role='user',content=content)],stream=True,temperature=0.25 if agent!='general' else 0.7,max_tokens=3072)
 request=urllib.request.Request('http://127.0.0.1:8080/v1/chat/completions',json.dumps(data).encode(),{'Content-Type':'application/json'})
 try:

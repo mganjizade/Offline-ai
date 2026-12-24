@@ -34,3 +34,4 @@ dist/
 google-client.json
 google-token.json
 calendar.sqlite*
+brave-search.key

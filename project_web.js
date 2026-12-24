@@ -29,7 +29,8 @@
       const yes = element("button", "جست‌وجو", css + "background:#087e76;color:white");
       dialog.append(element("strong", "اجازهٔ جست‌وجو در " + engine, "font-size:19px"),
         element("p",reason,"color:#9e4512;margin-top:8px"), text,
-        element("p", "فقط همین عبارت یک بار به " + engine + " فرستاده می‌شود. اگر اطلاعات خصوصی دارد، لغو کنید.", "font-size:14px"),
+        element("p", "فقط همین عبارت یک بار به " + engine + " فرستاده می‌شود. اگر اطلاعات خصوصی دارد، لغو کنید." +
+          (engine === "Google" ? " پنجرهٔ جدا باز می‌شود. در صورت درخواست گوگل، تأیید انسانی با شماست. تا ۱۰۵ ثانیه برای نتایج صبر می‌کنم." : ""), "font-size:14px"),
         cancel, yes);
       {
         const paste = element("button","Google و ورود دستی",css + "color:#087e76");
@@ -101,9 +102,24 @@
         link.rel = "noopener noreferrer";
         box.append(link,element("div",detail,"font-weight:bold;margin:4px 0 12px;color:white"));
       });
+    } else if (note.startsWith("منابع جست‌وجو")) {
+      const [heading,...lines] = note.split("\n");
+      box.append(element("strong",heading,"display:block"));
+      for (const line of lines) {
+        const parts = line.match(/^(.+) — (https?:\/\/\S+)$/);
+        if (!parts) {
+          box.append(element("div",line,"overflow-wrap:anywhere"));
+          continue;
+        }
+        const link = element("a",parts[1],"display:block;color:#b1faed;text-decoration:underline;padding:6px;overflow-wrap:anywhere");
+        link.target = "_blank";
+        link.href = parts[2];
+        link.rel = "noopener noreferrer";
+        box.append(link);
+      }
     } else box.append(element("div",note,"overflow-wrap:anywhere;white-space:pre-wrap;unicode-bidi:plaintext"));
     document.body.append(box);
-    if (!products?.length) setTimeout(() => box.remove(), 22000);
+    if (!box.querySelector("a")) setTimeout(() => box.remove(), 22000);
   }
 
   window.fetch = async function(input, init) {
@@ -125,6 +141,7 @@
       else if (!plan.token) return send(req);
       else {
         const yes = await consent(plan.query, req.signal, plan.engine);
+        if (yes === true && plan.engine === "Google") notice("در انتظار نتایج Google… پنجرهٔ جدا را بررسی کنید.");
         let result = await local("decide", {token:plan.token,yes:yes === true}, req.signal);
         if (yes === "manual") result = {manual:plan.query,note:"جست‌وجوی دستی با Google",context};
         if (result.retry) {

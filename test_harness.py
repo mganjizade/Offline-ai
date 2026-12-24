@@ -41,7 +41,8 @@ class HarnessTests(unittest.TestCase):
 
     def test_web_model_decision_and_single_consent(self):
         with (
-            patch("project_agents.chat", return_value="WEB: public query"),
+            patch("project_agents.chat", return_value='{"web":true}'),
+            patch("project_internet.default_engine", return_value="Google"),
             patch.object(tools, "approve", side_effect=[True, False]) as consent,
             patch.object(
                 tools, "fetch", return_value=[["https://example.org", "Example", "snippet"]]
@@ -49,7 +50,7 @@ class HarnessTests(unittest.TestCase):
         ):
             self.assertIn("snippet", tools.web_context("آیا هنوز پشتیبانی دارد؟", "code"))
             self.assertNotIn("snippet", tools.web_context("/web public query", "code"))
-            send.assert_called_once_with("public query")
+            send.assert_called_once_with("آیا هنوز پشتیبانی دارد؟", "Google")
             self.assertEqual(consent.call_count, 2)
 
     def test_offline_private_and_error(self):
@@ -204,7 +205,8 @@ class WebTests(unittest.TestCase):
 
 
 class PriceTests(unittest.TestCase):
-    def test_exact_model_and_price_terms(self):
+    @patch("project_internet.default_engine", return_value="DuckDuckGo")
+    def test_exact_model_and_price_terms(self, engine):
         message = "قیمت امروز مادربورد ASUS ROG Strix B650E-F رو تو بازار ایران پیدا کن."
         self.assertEqual(tools.proposal(message, "code"), ("ASUS ROG Strix B650E-F", "ترب"))
         self.assertEqual(tools.proposal("/torob ASUS B650", "code"), ("ASUS B650", "ترب"))
@@ -264,3 +266,64 @@ class PriceTests(unittest.TestCase):
             self.assertEqual(result["products"], [row])
             self.assertIn("۱۲۳ تومان", result["context"])
             self.assertIn(row[0], result["note"])
+
+
+class GeneralSearchTests(unittest.TestCase):
+    def test_no_question_mark_needed_and_no_implicit_search(self):
+        from project_web import Approvals
+
+        approvals = Approvals()
+        text = "بازی بعدی پرسپولیس با کیه"
+        with (
+            patch("project_agents.chat", side_effect=['{"web":true}', '{"web":false}']) as model,
+            patch("project_internet.default_engine", return_value="Google"),
+            patch.object(tools, "fetch") as send,
+        ):
+            plan = approvals.propose(text, "code")
+            self.assertEqual((plan["engine"], plan["query"]), ("Google", text))
+            self.assertFalse(approvals.propose("تابع جمع دو عدد رو توضیح بده", "code"))
+            self.assertFalse(approvals.propose("بدون اینترنت اخبار امروز", "code"))
+            self.assertEqual(model.call_count, 2)
+            approvals.decide(plan["token"], False)
+            send.assert_not_called()
+
+    def test_brave_key_is_local_and_results_validated(self):
+        import project_internet as net
+        from unittest.mock import MagicMock
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, XDG_CONFIG_HOME=tmp):
+            key = net.key_path()
+            key.parent.mkdir()
+            key.write_text("test-only")
+            key.chmod(0o600)
+            opener = MagicMock()
+            opener.open.return_value = io.BytesIO(
+                json.dumps(
+                    {
+                        "web": {
+                            "results": [
+                                {"url": "javascript:test", "title": "test", "description": "wrong"},
+                                {
+                                    "url": "https://example.org/",
+                                    "title": "Topic",
+                                    "description": "Useful <strong>text</strong>.",
+                                },
+                            ]
+                        }
+                    }
+                ).encode()
+            )
+            self.assertEqual(net.default_engine(), net.BRAVE)
+            self.assertEqual(
+                net.brave("topic", opener), [["https://example.org/", "Topic", "Useful text."]]
+            )
+            self.assertNotIn("test-only", opener.open.call_args.args[0].full_url)
+
+    def test_explicit_and_unavailable_routes(self):
+        with (
+            patch("project_agents.chat", side_effect=OSError) as model,
+            patch("project_internet.default_engine", return_value="Google"),
+        ):
+            self.assertEqual(tools.proposal("/web geology", "code"), ("geology", "Google"))
+            self.assertEqual(tools.proposal("سؤال مبهم", "code")[0], "")
+            self.assertEqual(model.call_count, 1)

@@ -128,7 +128,7 @@ def enable(work, memory, model, record, auto_rag):
             if agenda is not None:
                 subprocess.run([Path(__file__).with_name("ai"), "--calendar", agenda])
                 return
-        if user_message and user_message.lower().startswith("/web "):
+        if user_message and user_message.lower().startswith(("/web ", "/torob ")):
             preproc = False
         if not user_message or (preproc and coder.commands.is_command(user_message)):
             return original_turn(coder, user_message, preproc)

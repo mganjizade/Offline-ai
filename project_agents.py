@@ -16,13 +16,28 @@ RULES = (
 )
 
 
-def chat(model, role, content, *, planning=False):
+def chat(model, role, content, *, planning=False, routing=False):
     data = dict(
         model=model,
         temperature=0.15,
         max_tokens=440 if planning else 260,
         messages=[dict(role="system", content=RULES + role), dict(role="user", content=content)],
     )
+    if routing:
+        data["messages"][0]["content"] = role
+        data.update(
+            max_tokens=20,
+            temperature=0,
+            response_format={
+                "type": "json_object",
+                "schema": {
+                    "type": "object",
+                    "properties": {"web": {"type": "boolean"}},
+                    "required": ["web"],
+                    "additionalProperties": False,
+                },
+            },
+        )
     if planning:
         schema = {
             "type": "object",
@@ -38,7 +53,9 @@ def chat(model, role, content, *, planning=False):
             "additionalProperties": False,
         }
         data["response_format"] = {"type": "json_object", "schema": schema}
-    with closing(http.client.HTTPConnection("127.0.0.1", 8080, timeout=600)) as conn:
+    with closing(
+        http.client.HTTPConnection("127.0.0.1", 8080, timeout=25 if routing else 600)
+    ) as conn:
         conn.request(
             "POST", "/v1/chat/completions", json.dumps(data), {"Content-Type": "application/json"}
         )

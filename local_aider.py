@@ -51,5 +51,10 @@ if os.environ.get("LOCAL_AIDER_PROJECT"):
         desktop_io.attach(int(os.environ["LOCAL_AIDER_CHANNEL"]))
     if "--no-git" in sys.argv:
         app.get_git_root = lambda: None
+elif os.environ.get("LOCAL_AIDER_ASK"):
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from project_harness import enable_questions
+    enable_questions(os.environ["LOCAL_AIDER_ASK"])
 status = app.main()
 raise SystemExit(status or (1 if (failures or context_errors) and any(arg.split("=")[0] == "--message" for arg in sys.argv) else 0))

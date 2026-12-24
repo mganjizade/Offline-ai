@@ -146,7 +146,11 @@ class DesktopTests(unittest.TestCase):
             "aider.commands": SimpleNamespace(Commands=type("Commands", (), {})),
         }
         events = io.StringIO()
-        with patch.dict(sys.modules, modules), patch.object(desktop_io, "channel", events):
+        with (
+            patch.dict(sys.modules, modules),
+            patch.object(desktop_io, "channel", events),
+            patch("project_tools.web_context", return_value=""),
+        ):
             project_tools.enable(self.work, None, "code", None, True)
             coder = FakeCoder()
             self.assertIn("1 | before", coder.run_one(REVIEW, False)[0]["content"])

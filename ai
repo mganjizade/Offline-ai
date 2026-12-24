@@ -172,6 +172,8 @@ env.update(OPENAI_API_BASE='http://127.0.0.1:8080/v1', OPENAI_API_KEY='local',
            LITELLM_LOCAL_MODEL_COST_MAP='True', LITELLM_TELEMETRY='False',
            TIKTOKEN_CACHE_DIR=str(root/'.cache/tiktoken'), DO_NOT_TRACK='1')
 env = {k:v for k,v in env.items() if not k.startswith('LOCAL_AIDER_')}
+if args.ask:
+    env['LOCAL_AIDER_ASK'] = args.model
 if args.project is not None:
     env['LOCAL_AIDER_PROJECT'] = str(project)
     env['LOCAL_AIDER_HISTORY'] = str(history)
